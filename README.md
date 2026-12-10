@@ -28,7 +28,7 @@ Make your mark on every message.
 ## Why you'll like it
 
 - **Set it and forget it.** Type your message as usual; the signature is added for you when you press Enter.
-- **You pick where it shows.** Say, Yell, Party, Raid, Instance, Guild, Officer, Whisper and custom channels, each one a checkbox.
+- **You pick where it shows.** Say, Yell, Party, Raid, Instance, Guild, Officer, Whisper and custom channels, each one a switch.
 - **Not on every character.** Add the characters that should stay unsigned and Azeroth Signature leaves them alone.
 - **Plays nice with commands.** Slash commands like `/dance` or `/roll` are never touched, and a message is never signed twice.
 - **Clean, native settings.** A single options panel with a live preview, right inside the game's own settings.
@@ -50,7 +50,7 @@ Anything up to 100 characters works. A few favourites:
 ### Signature
 
 - Choose any custom prefix; a space is added automatically between it and your message
-- Turn the whole thing on or off with one checkbox
+- Turn the whole thing on or off with one switch
 - **Live preview** in the options, so you see exactly how a message will look: `<MyMain> Hello, Azeroth!`
 
 ### Channels
@@ -63,7 +63,7 @@ Tick the channels that should carry your signature (all are ticked by default):
 
 ### Excluded characters
 
-Enter character names separated by commas (e.g. `AltCharacter, Mage123, MyWarrior`). Names are not case-sensitive. The **Add current** button adds the character you're playing right now.
+Type a character name and press **Add** (or Enter); you can add several at once by separating them with commas (e.g. `AltCharacter, Mage123, MyWarrior`). Each name appears as a tag; click a tag to remove it. Names are not case-sensitive, and a realm suffix such as `Mage123-Silvermoon` is ignored when matching. The **Add current** button adds the character you're playing right now.
 
 ### Smart rules
 
@@ -98,10 +98,10 @@ Enter character names separated by commas (e.g. `AltCharacter, Mage123, MyWarrio
 1. Type **`/azsig`** to open the settings.
 2. **Change the default signature.** Out of the box it's `<MyMain>`, so set your own before you chat.
 3. Tick the channels you want and, if needed, list the characters to exclude.
-4. Click **Save Settings**. The changes only take effect once you've saved them.
+4. That's it: every change is saved as soon as you make it.
 5. Chat as usual. Your signature appears at the start of your messages.
 
-> **Reset to defaults** loads the default values into the panel, but nothing changes until you click **Save Settings**.
+> **Reset to defaults** asks for a second click to confirm, then restores the default signature, channels and an empty exclusion list.
 
 ## Commands
 
@@ -111,12 +111,20 @@ Enter character names separated by commas (e.g. `AltCharacter, Mage123, MyWarrio
 
 ## Compatibility
 
-| Game | Version | Interface |
-|---|---|---|
-| Retail | 12.0.x | 120000 |
-| WoW Forever | tested | 16001 |
+Azeroth Signature officially supports two game clients, and one download works on both:
 
-Compatibility may vary between client versions. Other Classic versions (Era, Anniversary, Mists of Pandaria Classic) are not officially supported: the addon relies on a chat callback that these clients may not provide, in which case it shows a notice and does nothing.
+| Game | Version | Interface | Status |
+|---|---|---|---|
+| **Retail** | 12.0 – 12.1.5 | 120000, 120105 | Supported |
+| **WoW Forever** | 1.60.1 | 16001 | Supported |
+
+Signing, the options panel and `/azsig` behave the same on both clients. The addon only uses game features that both clients provide:
+
+- **Signing:** the chat "before send" callback (`ChatFrame.OnEditBoxPreSendText`). Messages are only changed as you send them, and never during combat.
+- **Options panel:** the game's own Settings window (*Options → AddOns*), built with standard frames and textures. It needs no libraries and no extra artwork.
+- **Retail-only protections:** on Retail, chat is also left alone while the game locks chat messaging (for example during some encounters), and protected chat text is never touched. On a client without these game features, such as Forever, the checks are simply skipped.
+
+Other Classic versions (Era, Anniversary, Mists of Pandaria Classic) are not officially supported: the addon relies on a chat callback that these clients may not provide, in which case it shows a notice in chat and does nothing.
 
 If WoW flags the addon as out of date after a patch, tick **Load out of date AddOns**, or run `/dump select(4, GetBuildInfo())` and [open an issue](../../issues/new/choose) with the number.
 
@@ -131,11 +139,8 @@ Yes. The signature is part of the message, so a long signature leaves less room 
 **Where are my settings stored?**
 In the addon's saved variables (`AzerothSignatureDB`), which are account-wide. Use the exclusion list for characters that shouldn't sign.
 
-**I upgraded from Name2ChatSafe. Do I lose my settings?**
-No. If Name2ChatSafe settings are found, Azeroth Signature imports them automatically (anything you've already set here is kept).
-
 **Can I use an empty signature to turn it off?**
-No, an empty signature can't be saved. Untick **Enable automatic signature** instead.
+Yes, messages are then sent as typed. The **Enabled** switch is the clearer way to turn signing off, though.
 
 **It doesn't work with my chat addon.**
 Azeroth Signature uses the standard chat edit box. Chat addons that replace it may not trigger the signature. If you find one, please [open an issue](../../issues/new/choose) and tell us which.

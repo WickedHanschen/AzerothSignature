@@ -5,20 +5,38 @@ local ADDON_NAME = ...
 ------------------------------------------------------------
 
 local DEFAULT_PREFIX = "<MyMain> "
-local ACCENT = { 0.84, 0.69, 0.36 }          -- gold
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
+local ICON = "Interface\\Icons\\INV_Misc_Note_01"
 local MAX_MESSAGE_BYTES = 255
+local MAX_PREFIX_LETTERS = 100
+
+local COLORS = {
+    accent    = { 0.84, 0.69, 0.36, 1 },
+    accentHi  = { 0.96, 0.81, 0.47, 1 },
+    accentDim = { 0.84, 0.69, 0.36, 0.14 },
+    card      = { 0.07, 0.07, 0.09, 0.92 },
+    cardEdge  = { 1, 1, 1, 0.08 },
+    field     = { 0.02, 0.02, 0.03, 0.95 },
+    fieldEdge = { 1, 1, 1, 0.14 },
+    text      = { 0.93, 0.93, 0.93, 1 },
+    muted     = { 0.58, 0.58, 0.62, 1 },
+    off       = { 0.24, 0.24, 0.27, 1 },
+    success   = { 0.40, 0.85, 0.50, 1 },
+    warning   = { 0.95, 0.75, 0.35, 1 },
+    danger    = { 1.00, 0.42, 0.42, 1 },
+}
 
 local CHANNELS = {
-    { key = "SAY",           label = "Say (/say)" },
-    { key = "YELL",          label = "Yell (/yell)" },
-    { key = "PARTY",         label = "Party (/party)" },
-    { key = "RAID",          label = "Raid (/raid)" },
-    { key = "INSTANCE_CHAT", label = "Instance Chat" },
-    { key = "GUILD",         label = "Guild (/guild)" },
-    { key = "OFFICER",       label = "Officer (/officer)" },
-    { key = "WHISPER",       label = "Whisper (/whisper)" },
-    { key = "CHANNEL",       label = "Custom channels (/1, /2...)" },
+    { key = "SAY",           label = "Say",             hint = "/s" },
+    { key = "YELL",          label = "Yell",            hint = "/y" },
+    { key = "PARTY",         label = "Party",           hint = "/p" },
+    { key = "RAID",          label = "Raid",            hint = "/raid",
+      tooltip = "Also signs Instance Chat, because WoW sends /raid in an instance group as Instance Chat." },
+    { key = "INSTANCE_CHAT", label = "Instance",        hint = "/i" },
+    { key = "GUILD",         label = "Guild",           hint = "/g" },
+    { key = "OFFICER",       label = "Officer",         hint = "/o" },
+    { key = "WHISPER",       label = "Whisper",         hint = "/w" },
+    { key = "CHANNEL",       label = "Custom channels", hint = "/1, /2..." },
 }
 
 local DEFAULTS = {
@@ -27,7 +45,7 @@ local DEFAULTS = {
     excludedCharacter = "",
 }
 
-local settingsCategory
+local settingsCategory, legacyPanel
 
 ------------------------------------------------------------
 -- Helpers
@@ -45,35 +63,50 @@ local function Trim(text)
     return (tostring(text or ""):match("^%s*(.-)%s*$"))
 end
 
+-- Character names are compared without their realm and case-insensitively,
+-- so "Mage123-Silvermoon" matches the character "Mage123".
+local function NameKey(name)
+    return (Trim(name):match("^[^%-]*") or ""):lower()
+end
+
+local function ParseNames(text)
+    local names, seen = {}, {}
+    for name in tostring(text or ""):gmatch("[^,]+") do
+        name = Trim(name)
+        local key = NameKey(name)
+        if key ~= "" and not seen[key] then
+            seen[key] = true
+            names[#names + 1] = name
+        end
+    end
+    return names
+end
+
+local function EscapeText(text)
+    return (tostring(text):gsub("|", "||"))
+end
+
+local function GetAddOnVersion()
+    local getMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    local version = getMetadata and getMetadata(ADDON_NAME, "Version")
+    if type(version) == "string" and version ~= "" and not version:find("^@") then
+        return version
+    end
+end
+
+local function PlayClick(on)
+    if PlaySound and SOUNDKIT then
+        PlaySound(on and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON
+            or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+    end
+end
+
 ------------------------------------------------------------
 -- Saved variables
 ------------------------------------------------------------
 
-local function MigrateLegacySettings()
-    local oldDB = Name2ChatSafeDB
-    if type(oldDB) ~= "table" then
-        return
-    end
-
-    for _, key in ipairs({ "prefix", "enabled", "excludedCharacter" }) do
-        if AzerothSignatureDB[key] == nil and oldDB[key] ~= nil then
-            AzerothSignatureDB[key] = oldDB[key]
-        end
-    end
-
-    if type(oldDB.channels) == "table" then
-        AzerothSignatureDB.channels = AzerothSignatureDB.channels or {}
-        for key, value in pairs(oldDB.channels) do
-            if AzerothSignatureDB.channels[key] == nil then
-                AzerothSignatureDB.channels[key] = value
-            end
-        end
-    end
-end
-
 local function Initialize()
     AzerothSignatureDB = AzerothSignatureDB or {}
-    MigrateLegacySettings()
 
     for key, value in pairs(DEFAULTS) do
         if AzerothSignatureDB[key] == nil then
@@ -101,10 +134,10 @@ local function IsCharacterExcluded()
     if not playerName then
         return false
     end
-    playerName = playerName:lower()
+    local playerKey = NameKey(playerName)
 
-    for name in (AzerothSignatureDB.excludedCharacter or ""):gmatch("[^,]+") do
-        if Trim(name):lower() == playerName then
+    for _, name in ipairs(ParseNames(AzerothSignatureDB.excludedCharacter)) do
+        if NameKey(name) == playerKey then
             return true
         end
     end
@@ -128,14 +161,28 @@ local function GetChatType(editBox)
     return chatType
 end
 
+local function IsChatLocked()
+    -- Never modify outgoing chat text during combat (Retail restrictions).
+    if InCombatLockdown and InCombatLockdown() then
+        return true
+    end
+    -- Retail 12.x can lock chat messaging during encounters.
+    if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
+        local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
+        if ok and locked then
+            return true
+        end
+    end
+    return false
+end
+
 local function OnPreSendText(_, editBox)
     local db = AzerothSignatureDB
     if not db or not db.enabled then
         return
     end
 
-    -- Never modify outgoing chat text during combat (Retail restrictions).
-    if InCombatLockdown and InCombatLockdown() then
+    if IsChatLocked() then
         return
     end
 
@@ -176,7 +223,15 @@ local function OnPreSendText(_, editBox)
     end
 
     local ok, text = pcall(editBox.GetText, editBox)
-    if not ok or type(text) ~= "string" or text == "" then
+    if not ok then
+        return
+    end
+    -- Secret (protected) strings can't be compared or changed by addons,
+    -- so check for them before touching the text at all.
+    if issecretvalue and issecretvalue(text) then
+        return
+    end
+    if type(text) ~= "string" or text == "" then
         return
     end
 
@@ -201,50 +256,234 @@ end
 -- GUI building blocks
 ------------------------------------------------------------
 
-local function CreateCard(parent, titleText, height)
+local function ApplyBackdrop(frame, bg, edge)
+    frame:SetBackdrop({ bgFile = WHITE8X8, edgeFile = WHITE8X8, edgeSize = 1 })
+    frame:SetBackdropColor(unpack(bg))
+    frame:SetBackdropBorderColor(unpack(edge))
+end
+
+local function AttachTooltip(frame, title, body)
+    frame:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(title, 1, 1, 1)
+        if body then
+            GameTooltip:AddLine(body, COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], true)
+        end
+        GameTooltip:Show()
+    end)
+    frame:HookScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+end
+
+local function CreateCard(parent, titleText, subtitleText)
     local card = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-    card:SetHeight(height)
-    card:SetBackdrop({
-        bgFile = WHITE8X8,
-        edgeFile = WHITE8X8,
-        edgeSize = 1,
-    })
-    card:SetBackdropColor(0.06, 0.06, 0.08, 0.85)
-    card:SetBackdropBorderColor(0.28, 0.24, 0.15, 1)
+    ApplyBackdrop(card, COLORS.card, COLORS.cardEdge)
+
+    -- Thin accent stripe on the left edge.
+    local stripe = card:CreateTexture(nil, "ARTWORK")
+    stripe:SetColorTexture(unpack(COLORS.accent))
+    stripe:SetWidth(2)
+    stripe:SetPoint("TOPLEFT", 1, -1)
+    stripe:SetPoint("BOTTOMLEFT", 1, 1)
 
     card.title = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    card.title:SetPoint("TOPLEFT", 14, -11)
+    card.title:SetPoint("TOPLEFT", 16, -12)
     card.title:SetText(titleText)
-    card.title:SetTextColor(unpack(ACCENT))
+    card.title:SetTextColor(unpack(COLORS.accent))
 
-    local line = card:CreateTexture(nil, "ARTWORK")
-    line:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.35)
-    line:SetHeight(1)
-    line:SetPoint("TOPLEFT", 14, -30)
-    line:SetPoint("TOPRIGHT", -14, -30)
+    if subtitleText then
+        card.subtitle = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        card.subtitle:SetPoint("TOPLEFT", card.title, "BOTTOMLEFT", 0, -4)
+        card.subtitle:SetText(subtitleText)
+        card.subtitle:SetTextColor(unpack(COLORS.muted))
+    end
 
     return card
 end
 
-local function CreateCheckbox(parent, label)
-    local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-    check:SetSize(26, 26)
-
-    check.label = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    check.label:SetPoint("LEFT", check, "RIGHT", 2, 1)
-    check.label:SetText(label)
-
-    check:SetHitRectInsets(0, -(check.label:GetStringWidth() + 6), 0, 0)
-    return check
+local function CreateFieldLabel(parent, text)
+    local label = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetText(text:upper())
+    label:SetTextColor(unpack(COLORS.muted))
+    return label
 end
 
-local function CreateInput(parent, width)
-    local input = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-    input:SetSize(width, 22)
-    input:SetAutoFocus(false)
-    input:SetScript("OnEscapePressed", input.ClearFocus)
-    input:SetScript("OnEnterPressed", input.ClearFocus)
-    return input
+-- Flat on/off switch with a label; the whole row is clickable.
+local function CreateSwitch(parent, labelText, hintText)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(24)
+
+    local hover = row:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetColorTexture(1, 1, 1, 0.04)
+    hover:SetPoint("TOPLEFT", -6, 2)
+    hover:SetPoint("BOTTOMRIGHT", 6, -2)
+
+    local track = row:CreateTexture(nil, "BACKGROUND")
+    track:SetSize(30, 16)
+    track:SetPoint("LEFT", 0, 0)
+
+    local knob = row:CreateTexture(nil, "ARTWORK")
+    knob:SetSize(12, 12)
+    knob:SetColorTexture(1, 1, 1, 1)
+
+    row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    row.label:SetPoint("LEFT", track, "RIGHT", 10, 0)
+    row.label:SetText(labelText)
+
+    if hintText then
+        row.hint = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.hint:SetPoint("LEFT", row.label, "RIGHT", 6, 0)
+        row.hint:SetText(hintText)
+        row.hint:SetTextColor(unpack(COLORS.muted))
+    end
+
+    function row:SetChecked(value)
+        self.checked = value and true or false
+        knob:ClearAllPoints()
+        if self.checked then
+            track:SetColorTexture(unpack(COLORS.accent))
+            knob:SetPoint("RIGHT", track, "RIGHT", -2, 0)
+            self.label:SetTextColor(unpack(COLORS.text))
+        else
+            track:SetColorTexture(unpack(COLORS.off))
+            knob:SetPoint("LEFT", track, "LEFT", 2, 0)
+            self.label:SetTextColor(unpack(COLORS.muted))
+        end
+    end
+
+    function row:GetChecked()
+        return self.checked
+    end
+
+    function row:FitWidth()
+        local width = 40 + self.label:GetStringWidth()
+        if self.hint then
+            width = width + 6 + self.hint:GetStringWidth()
+        end
+        self:SetWidth(width)
+    end
+
+    row:SetScript("OnClick", function(self)
+        self:SetChecked(not self.checked)
+        PlayClick(self.checked)
+        if self.onChange then
+            self.onChange(self.checked)
+        end
+    end)
+
+    row:SetChecked(false)
+    return row
+end
+
+-- Flat button. style = "primary" (filled gold) or "ghost" (outlined).
+local function CreateFlatButton(parent, text, width, style)
+    local button = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    button:SetSize(width, 24)
+
+    button.text = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    button.text:SetPoint("CENTER")
+    button.text:SetText(text)
+
+    local function Paint(hovered)
+        if style == "primary" then
+            local c = hovered and COLORS.accentHi or COLORS.accent
+            ApplyBackdrop(button, c, c)
+            button.text:SetTextColor(0.10, 0.08, 0.03)
+        else
+            ApplyBackdrop(button,
+                { 1, 1, 1, hovered and 0.10 or 0.04 },
+                { 1, 1, 1, hovered and 0.30 or 0.15 })
+            button.text:SetTextColor(unpack(COLORS.text))
+        end
+    end
+
+    button:SetScript("OnEnter", function() Paint(true) end)
+    button:SetScript("OnLeave", function() Paint(false) end)
+    button:SetScript("OnMouseDown", function()
+        button.text:ClearAllPoints()
+        button.text:SetPoint("CENTER", 0, -1)
+    end)
+    button:SetScript("OnMouseUp", function()
+        button.text:ClearAllPoints()
+        button.text:SetPoint("CENTER")
+    end)
+
+    function button:SetLabel(value)
+        self.text:SetText(value)
+    end
+
+    Paint(false)
+    return button
+end
+
+-- Flat text field with a placeholder and an accent border on focus.
+local function CreateFlatInput(parent, placeholderText)
+    local box = CreateFrame("EditBox", nil, parent, "BackdropTemplate")
+    box:SetHeight(26)
+    box:SetAutoFocus(false)
+    box:SetFontObject(ChatFontNormal)
+    box:SetTextInsets(9, 9, 0, 0)
+    ApplyBackdrop(box, COLORS.field, COLORS.fieldEdge)
+
+    box.placeholder = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    box.placeholder:SetPoint("LEFT", 10, 0)
+    box.placeholder:SetText(placeholderText or "")
+    box.placeholder:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 0.7)
+
+    local function RefreshPlaceholder()
+        box.placeholder:SetShown(box:GetText() == "" and not box:HasFocus())
+    end
+
+    box:SetScript("OnEscapePressed", box.ClearFocus)
+    box:HookScript("OnEditFocusGained", function(self)
+        self:SetBackdropBorderColor(unpack(COLORS.accent))
+        RefreshPlaceholder()
+    end)
+    box:HookScript("OnEditFocusLost", function(self)
+        self:SetBackdropBorderColor(unpack(COLORS.fieldEdge))
+        RefreshPlaceholder()
+    end)
+    box:HookScript("OnTextChanged", RefreshPlaceholder)
+
+    return box
+end
+
+-- Removable "tag" used for excluded character names.
+local function CreateChip(parent, onRemove)
+    local chip = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    chip:SetHeight(22)
+    ApplyBackdrop(chip, COLORS.accentDim,
+        { COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 0.45 })
+
+    chip.text = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    chip.text:SetPoint("LEFT", 9, 0)
+
+    chip.close = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    chip.close:SetPoint("RIGHT", -7, 0)
+    chip.close:SetText("\195\151") -- multiplication sign
+    chip.close:SetTextColor(unpack(COLORS.muted))
+
+    function chip:SetLabel(name)
+        self.name = name
+        self.text:SetText(EscapeText(name))
+        self:SetWidth(self.text:GetStringWidth() + 32)
+    end
+
+    chip:SetScript("OnEnter", function(self)
+        self.close:SetTextColor(unpack(COLORS.danger))
+        self:SetBackdropBorderColor(unpack(COLORS.danger))
+    end)
+    chip:SetScript("OnLeave", function(self)
+        self.close:SetTextColor(unpack(COLORS.muted))
+        self:SetBackdropBorderColor(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 0.45)
+    end)
+    chip:SetScript("OnClick", function(self)
+        onRemove(self.name)
+    end)
+    AttachTooltip(chip, "Remove", "Click to sign messages on this character again.")
+
+    return chip
 end
 
 ------------------------------------------------------------
@@ -252,138 +491,296 @@ end
 ------------------------------------------------------------
 
 local function CreateOptions()
+    local db = AzerothSignatureDB
     local panel = CreateFrame("Frame")
     panel.name = "Azeroth Signature"
 
     -- Header ------------------------------------------------
-    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")
-    title:SetPoint("TOPLEFT", 16, -16)
-    title:SetText("Azeroth Signature")
-    title:SetTextColor(unpack(ACCENT))
+    local iconFrame = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+    iconFrame:SetSize(40, 40)
+    iconFrame:SetPoint("TOPLEFT", 16, -14)
+    ApplyBackdrop(iconFrame, { 0, 0, 0, 1 }, COLORS.accent)
 
-    local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    subtitle:SetTextColor(0.7, 0.7, 0.7)
+    local icon = iconFrame:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", 1, -1)
+    icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    icon:SetTexture(ICON)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", iconFrame, "TOPRIGHT", 12, -3)
+    title:SetText("Azeroth Signature")
+    title:SetTextColor(unpack(COLORS.accent))
+
+    local subtitle = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -5)
+    subtitle:SetTextColor(unpack(COLORS.muted))
     subtitle:SetText("Automatically sign your messages with a custom prefix.")
 
+    local version = GetAddOnVersion()
+    if version then
+        local versionText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        versionText:SetPoint("TOPRIGHT", -18, -18)
+        versionText:SetText("v" .. version:gsub("^v", ""))
+        versionText:SetTextColor(unpack(COLORS.muted))
+    end
+
     -- Card 1: Signature -------------------------------------
-    local sigCard = CreateCard(panel, "Signature", 124)
-    sigCard:SetPoint("TOPLEFT", 16, -68)
-    sigCard:SetPoint("TOPRIGHT", -16, -68)
+    local sigCard = CreateCard(panel, "Signature",
+        "Added in front of every message you send in the channels below.")
+    sigCard:SetHeight(128)
+    sigCard:SetPoint("TOPLEFT", 16, -70)
+    sigCard:SetPoint("TOPRIGHT", -16, -70)
 
-    local enabled = CreateCheckbox(sigCard, "Enable automatic signature")
-    enabled:SetPoint("TOPLEFT", 10, -36)
+    local enabled = CreateSwitch(sigCard, "Enabled")
+    enabled:FitWidth()
+    enabled:SetPoint("TOPRIGHT", -14, -12)
 
-    local prefixLabel = sigCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    prefixLabel:SetPoint("TOPLEFT", 16, -72)
-    prefixLabel:SetText("Signature / prefix")
+    local prefixLabel = CreateFieldLabel(sigCard, "Signature")
+    prefixLabel:SetPoint("TOPLEFT", 16, -56)
 
-    local prefixInput = CreateInput(sigCard, 220)
-    prefixInput:SetPoint("TOPLEFT", prefixLabel, "BOTTOMLEFT", 6, -4)
-    prefixInput:SetMaxLetters(100)
+    local counter = sigCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    counter:SetPoint("TOPRIGHT", sigCard, "TOP", -8, -56)
+    counter:SetTextColor(unpack(COLORS.muted))
 
-    local previewLabel = sigCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    previewLabel:SetPoint("TOPLEFT", prefixLabel, "TOPLEFT", 270, 0)
-    previewLabel:SetText("Preview")
+    local prefixInput = CreateFlatInput(sigCard, "e.g. <MyMain> or (( OOC ))")
+    prefixInput:SetPoint("TOPLEFT", 16, -70)
+    prefixInput:SetPoint("TOPRIGHT", sigCard, "TOP", -8, -70)
+    prefixInput:SetMaxLetters(MAX_PREFIX_LETTERS)
+    prefixInput:SetScript("OnEnterPressed", prefixInput.ClearFocus)
 
-    local preview = sigCard:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    preview:SetPoint("LEFT", prefixInput, "LEFT", 276, 0)
-    preview:SetPoint("RIGHT", sigCard, "RIGHT", -14, 0)
+    local spaceHint = sigCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    spaceHint:SetPoint("TOPLEFT", prefixInput, "BOTTOMLEFT", 1, -7)
+    spaceHint:SetText("A space is added after your signature automatically.")
+    spaceHint:SetTextColor(unpack(COLORS.muted))
+
+    local previewLabel = CreateFieldLabel(sigCard, "Preview")
+    previewLabel:SetPoint("TOPLEFT", sigCard, "TOP", 8, -56)
+
+    local previewBox = CreateFrame("Frame", nil, sigCard, "BackdropTemplate")
+    previewBox:SetPoint("TOPLEFT", sigCard, "TOP", 8, -70)
+    previewBox:SetPoint("TOPRIGHT", -16, -70)
+    previewBox:SetHeight(26)
+    ApplyBackdrop(previewBox, { 0, 0, 0, 0.55 }, { 1, 1, 1, 0.06 })
+
+    local preview = previewBox:CreateFontString(nil, "OVERLAY", "ChatFontNormal")
+    preview:SetPoint("LEFT", 9, 0)
+    preview:SetPoint("RIGHT", -9, 0)
     preview:SetJustifyH("LEFT")
+    preview:SetWordWrap(false)
 
     local function UpdatePreview()
-        local p = Trim(prefixInput:GetText())
-        if p == "" then
-            preview:SetText("|cff888888(no signature)|r")
+        local signature = Trim(prefixInput:GetText())
+        counter:SetFormattedText("%d / %d", prefixInput:GetNumLetters(), MAX_PREFIX_LETTERS)
+
+        if not enabled:GetChecked() then
+            preview:SetText("Signing is turned off.")
+            preview:SetTextColor(unpack(COLORS.muted))
+        elseif signature == "" then
+            preview:SetText("No signature set, so messages are sent as typed.")
+            preview:SetTextColor(unpack(COLORS.warning))
         else
-            preview:SetText(p .. " Hello, Azeroth!")
+            local name = UnitName("player") or "You"
+            preview:SetText(("[%s] says: %s Hello, Azeroth!"):format(
+                EscapeText(name), EscapeText(signature)))
+            preview:SetTextColor(1, 1, 1)
         end
     end
-    prefixInput:SetScript("OnTextChanged", UpdatePreview)
+
+    enabled.onChange = function(value)
+        db.enabled = value
+        UpdatePreview()
+    end
+
+    prefixInput:HookScript("OnTextChanged", function(self, userInput)
+        if userInput then
+            local signature = Trim(self:GetText())
+            db.prefix = signature == "" and "" or (signature .. " ")
+        end
+        UpdatePreview()
+    end)
 
     -- Card 2: Exclusions ------------------------------------
-    local exclCard = CreateCard(panel, "Excluded characters", 100)
+    local exclCard = CreateCard(panel, "Excluded characters",
+        "Messages from these characters are never signed.")
+    exclCard:SetHeight(140)
     exclCard:SetPoint("TOPLEFT", sigCard, "BOTTOMLEFT", 0, -10)
     exclCard:SetPoint("TOPRIGHT", sigCard, "BOTTOMRIGHT", 0, -10)
 
-    local excludedInput = CreateInput(exclCard, 330)
-    excludedInput:SetPoint("TOPLEFT", 20, -40)
-    excludedInput:SetMaxLetters(255)
+    local addCurrent = CreateFlatButton(exclCard, "Add current", 104, "ghost")
+    addCurrent:SetPoint("TOPRIGHT", -16, -55)
 
-    local addCurrent = CreateFrame("Button", nil, exclCard, "UIPanelButtonTemplate")
-    addCurrent:SetSize(130, 22)
-    addCurrent:SetPoint("LEFT", excludedInput, "RIGHT", 10, 0)
-    addCurrent:SetText("Add current")
-    addCurrent:SetScript("OnClick", function()
-        local name = UnitName("player")
-        if not name then return end
+    local addButton = CreateFlatButton(exclCard, "Add", 64, "primary")
+    addButton:SetPoint("RIGHT", addCurrent, "LEFT", -6, 0)
 
-        local list = Trim(excludedInput:GetText())
-        for existing in list:gmatch("[^,]+") do
-            if Trim(existing):lower() == name:lower() then
-                return
+    local nameInput = CreateFlatInput(exclCard, "Character name (comma-separate several)")
+    nameInput:SetPoint("TOPLEFT", 16, -54)
+    nameInput:SetPoint("RIGHT", addButton, "LEFT", -8, 0)
+    nameInput:SetMaxLetters(255)
+
+    local chipArea = CreateFrame("Frame", nil, exclCard)
+    chipArea:SetPoint("TOPLEFT", 16, -92)
+    chipArea:SetPoint("TOPRIGHT", -16, -92)
+    chipArea:SetHeight(22)
+
+    local emptyText = chipArea:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    emptyText:SetPoint("TOPLEFT", 0, -3)
+    emptyText:SetText("No excluded characters. Every character signs its messages.")
+    emptyText:SetTextColor(unpack(COLORS.muted))
+
+    local chipPool, activeChips = {}, {}
+    local laying = false
+    local RemoveName
+
+    local function LayoutChips()
+        local width = chipArea:GetWidth()
+        if laying or not width or width <= 0 then
+            return
+        end
+        laying = true
+
+        for _, chip in ipairs(activeChips) do
+            chip:Hide()
+            chipPool[#chipPool + 1] = chip
+        end
+        wipe(activeChips)
+
+        local names = ParseNames(db.excludedCharacter)
+        local x, y, gap, chipHeight = 0, 0, 6, 22
+        for _, name in ipairs(names) do
+            local chip = table.remove(chipPool) or CreateChip(chipArea, RemoveName)
+            chip:SetLabel(name)
+            if x > 0 and x + chip:GetWidth() > width then
+                x, y = 0, y + chipHeight + gap
+            end
+            chip:ClearAllPoints()
+            chip:SetPoint("TOPLEFT", x, -y)
+            chip:Show()
+            x = x + chip:GetWidth() + gap
+            activeChips[#activeChips + 1] = chip
+        end
+
+        emptyText:SetShown(#names == 0)
+        local areaHeight = #names == 0 and 16 or (y + chipHeight)
+        chipArea:SetHeight(areaHeight)
+        exclCard:SetHeight(92 + areaHeight + 16)
+
+        laying = false
+    end
+    chipArea:SetScript("OnSizeChanged", LayoutChips)
+
+    local function SaveNames(names)
+        db.excludedCharacter = table.concat(names, ", ")
+        LayoutChips()
+    end
+
+    RemoveName = function(name)
+        local key = NameKey(name)
+        local kept = {}
+        for _, existing in ipairs(ParseNames(db.excludedCharacter)) do
+            if NameKey(existing) ~= key then
+                kept[#kept + 1] = existing
             end
         end
-        excludedInput:SetText(list == "" and name or (list .. ", " .. name))
-    end)
+        PlayClick(false)
+        SaveNames(kept)
+    end
 
-    local exclHint = exclCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    exclHint:SetPoint("TOPLEFT", excludedInput, "BOTTOMLEFT", -6, -8)
-    exclHint:SetText("Comma-separated names. Example: AltCharacter, Mage123, MyWarrior")
+    local function AddNames(text)
+        local names = ParseNames(db.excludedCharacter)
+        local list = table.concat(names, ",") .. "," .. tostring(text or "")
+        local merged = ParseNames(list)
+        if #merged ~= #names then
+            PlayClick(true)
+        end
+        SaveNames(merged)
+    end
+
+    local function AddFromInput()
+        AddNames(nameInput:GetText())
+        nameInput:SetText("")
+    end
+    addButton:SetScript("OnClick", AddFromInput)
+    nameInput:SetScript("OnEnterPressed", AddFromInput)
+
+    addCurrent:SetScript("OnClick", function()
+        local name = UnitName("player")
+        if name then
+            AddNames(name)
+        end
+    end)
+    AttachTooltip(addCurrent, "Add current character",
+        "Adds the character you're playing right now to the list.")
 
     -- Card 3: Channels --------------------------------------
-    local rows = math.ceil(#CHANNELS / 2)
-    local chanCard = CreateCard(panel, "Channels", 46 + rows * 26 + 10)
+    local chanCard = CreateCard(panel, "Channels",
+        "Choose where your signature is added.")
     chanCard:SetPoint("TOPLEFT", exclCard, "BOTTOMLEFT", 0, -10)
     chanCard:SetPoint("TOPRIGHT", exclCard, "BOTTOMRIGHT", 0, -10)
 
-    local checks = {}
-    for i, channel in ipairs(CHANNELS) do
-        local col = (i - 1) % 2
-        local row = math.floor((i - 1) / 2)
-        local check = CreateCheckbox(chanCard, channel.label)
-        check:SetPoint("TOPLEFT", 10 + col * 270, -38 - row * 26)
-        checks[channel.key] = check
+    local switches = {}
+    for _, channel in ipairs(CHANNELS) do
+        local switch = CreateSwitch(chanCard, channel.label, channel.hint)
+        switch.onChange = function(value)
+            db.channels[channel.key] = value
+        end
+        if channel.tooltip then
+            AttachTooltip(switch, channel.label, channel.tooltip)
+        end
+        switches[channel.key] = switch
     end
+
+    local function LayoutChannels()
+        local width = chanCard:GetWidth()
+        local cols = (width and width >= 560) and 3 or 2
+        local colWidth = ((width and width > 0) and (width - 32) or 600) / cols
+        for i, channel in ipairs(CHANNELS) do
+            local switch = switches[channel.key]
+            local col = (i - 1) % cols
+            local row = math.floor((i - 1) / cols)
+            switch:ClearAllPoints()
+            switch:SetPoint("TOPLEFT", 16 + col * colWidth, -58 - row * 30)
+            switch:SetWidth(colWidth - 14)
+        end
+        chanCard:SetHeight(58 + math.ceil(#CHANNELS / cols) * 30 + 6)
+    end
+    LayoutChannels()
+    chanCard:SetScript("OnSizeChanged", LayoutChannels)
 
     local function SetAllChannels(value)
-        for _, check in pairs(checks) do
-            check:SetChecked(value)
+        for _, channel in ipairs(CHANNELS) do
+            switches[channel.key]:SetChecked(value)
+            db.channels[channel.key] = value
         end
+        PlayClick(value)
     end
 
-    local selectNone = CreateFrame("Button", nil, chanCard, "UIPanelButtonTemplate")
-    selectNone:SetSize(80, 20)
-    selectNone:SetPoint("TOPRIGHT", -12, -6)
-    selectNone:SetText("None")
+    local selectNone = CreateFlatButton(chanCard, "None", 56, "ghost")
+    selectNone:SetPoint("TOPRIGHT", -16, -14)
     selectNone:SetScript("OnClick", function() SetAllChannels(false) end)
 
-    local selectAll = CreateFrame("Button", nil, chanCard, "UIPanelButtonTemplate")
-    selectAll:SetSize(80, 20)
-    selectAll:SetPoint("RIGHT", selectNone, "LEFT", -4, 0)
-    selectAll:SetText("All")
+    local selectAll = CreateFlatButton(chanCard, "All", 56, "ghost")
+    selectAll:SetPoint("RIGHT", selectNone, "LEFT", -6, 0)
     selectAll:SetScript("OnClick", function() SetAllChannels(true) end)
 
     -- Footer ------------------------------------------------
-    local saveButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    saveButton:SetSize(140, 26)
-    saveButton:SetPoint("BOTTOMLEFT", 16, 16)
-    saveButton:SetText("Save Settings")
+    local savedNote = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    savedNote:SetPoint("BOTTOMLEFT", 18, 22)
+    savedNote:SetText("Changes are saved automatically.")
+    savedNote:SetTextColor(unpack(COLORS.muted))
 
-    local resetButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    resetButton:SetSize(140, 26)
-    resetButton:SetPoint("LEFT", saveButton, "RIGHT", 8, 0)
-    resetButton:SetText("Reset to defaults")
+    local resetButton = CreateFlatButton(panel, "Reset to defaults", 150, "ghost")
+    resetButton:SetPoint("BOTTOMRIGHT", -16, 16)
 
-    local status = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    status:SetPoint("LEFT", resetButton, "RIGHT", 14, 0)
+    local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    status:SetPoint("RIGHT", resetButton, "LEFT", -12, 0)
 
     local statusToken = 0
-    local function ShowStatus(text, r, g, b)
+    local function ShowStatus(text, color)
         statusToken = statusToken + 1
         local token = statusToken
         status:SetText(text)
-        status:SetTextColor(r, g, b)
+        status:SetTextColor(unpack(color))
         C_Timer.After(3, function()
             if token == statusToken then
                 status:SetText("")
@@ -391,53 +788,64 @@ local function CreateOptions()
         end)
     end
 
-    -- Load / save -------------------------------------------
+    -- Load ---------------------------------------------------
     local function LoadSettings()
-        enabled:SetChecked(AzerothSignatureDB.enabled)
-        prefixInput:SetText(Trim(AzerothSignatureDB.prefix or DEFAULT_PREFIX))
+        enabled:SetChecked(db.enabled)
+        prefixInput:SetText(Trim(db.prefix or DEFAULT_PREFIX))
         prefixInput:SetCursorPosition(0)
-        excludedInput:SetText(AzerothSignatureDB.excludedCharacter or "")
-        excludedInput:SetCursorPosition(0)
+        nameInput:SetText("")
 
         for _, channel in ipairs(CHANNELS) do
-            checks[channel.key]:SetChecked(
-                AzerothSignatureDB.channels[channel.key] == true
-            )
+            switches[channel.key]:SetChecked(db.channels[channel.key] == true)
         end
+
         UpdatePreview()
+        LayoutChips()
     end
 
-    saveButton:SetScript("OnClick", function()
-        local prefix = Trim(prefixInput:GetText())
-        if prefix == "" then
-            ShowStatus("Please enter a valid signature.", 1, 0.3, 0.3)
+    -- Reset asks for a second click, so a stray click can't wipe the
+    -- exclusion list.
+    local resetArmed = false
+    local function DisarmReset()
+        resetArmed = false
+        resetButton:SetLabel("Reset to defaults")
+    end
+
+    resetButton:SetScript("OnClick", function()
+        if not resetArmed then
+            resetArmed = true
+            resetButton:SetLabel("Click again to reset")
+            C_Timer.After(3, function()
+                if resetArmed then
+                    DisarmReset()
+                end
+            end)
             return
         end
 
-        AzerothSignatureDB.prefix = prefix .. " "
-        AzerothSignatureDB.excludedCharacter = Trim(excludedInput:GetText())
-        AzerothSignatureDB.enabled = enabled:GetChecked() and true or false
-
+        DisarmReset()
+        db.prefix = DEFAULTS.prefix
+        db.enabled = DEFAULTS.enabled
+        db.excludedCharacter = DEFAULTS.excludedCharacter
         for _, channel in ipairs(CHANNELS) do
-            AzerothSignatureDB.channels[channel.key] =
-                checks[channel.key]:GetChecked() and true or false
+            db.channels[channel.key] = true
         end
-
-        ShowStatus("Settings saved.", 0.3, 1, 0.4)
-    end)
-
-    resetButton:SetScript("OnClick", function()
-        enabled:SetChecked(DEFAULTS.enabled)
-        prefixInput:SetText(Trim(DEFAULTS.prefix))
-        excludedInput:SetText(DEFAULTS.excludedCharacter)
-        SetAllChannels(true)
-        ShowStatus("Defaults loaded - click Save to apply.", 0.9, 0.8, 0.4)
+        LoadSettings()
+        ShowStatus("Defaults restored.", COLORS.success)
     end)
 
     panel:SetScript("OnShow", LoadSettings)
+    panel:SetScript("OnHide", DisarmReset)
 
-    settingsCategory = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
-    Settings.RegisterAddOnCategory(settingsCategory)
+    -- Retail and WoW Forever use the Settings API; older clients only have
+    -- the legacy Interface Options list.
+    if Settings and Settings.RegisterCanvasLayoutCategory then
+        settingsCategory = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
+        Settings.RegisterAddOnCategory(settingsCategory)
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(panel)
+        legacyPanel = panel
+    end
 end
 
 ------------------------------------------------------------
@@ -461,6 +869,10 @@ SLASH_AZEROTHSIGNATURE1 = "/azsig"
 SlashCmdList["AZEROTHSIGNATURE"] = function()
     if settingsCategory and Settings and Settings.OpenToCategory then
         Settings.OpenToCategory(settingsCategory:GetID())
+    elseif legacyPanel and InterfaceOptionsFrame_OpenToCategory then
+        -- Called twice: the legacy frame often ignores the first call.
+        InterfaceOptionsFrame_OpenToCategory(legacyPanel)
+        InterfaceOptionsFrame_OpenToCategory(legacyPanel)
     end
 end
 

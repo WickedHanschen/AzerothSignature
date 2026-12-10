@@ -3,14 +3,29 @@
 All notable changes to **Azeroth Signature** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+- Modernised options panel: flat cards, on/off switches instead of checkboxes, flat buttons and text fields, and a chat-style live preview with a character counter.
+- Settings are saved as soon as you change them; the **Save Settings** button is gone.
+- Excluded characters are shown as tags that you remove with a click, and you can add names with **Add** or Enter.
+- **Reset to defaults** now asks for a second click before restoring the defaults.
+- Channels are laid out in three columns when there's room, and **Raid** explains its Instance Chat behaviour in a tooltip.
+- README and CurseForge page now list the supported clients explicitly: Retail 12.0 – 12.1.5 and WoW Forever 1.60.1.
+
+### Removed
+- Automatic import of settings from the predecessor addon.
+
+### Fixed
+- If a client lacks the modern Settings window, the options panel falls back to the classic Interface Options list instead of failing to load.
+- Excluded names written with a realm (such as `Mage123-Silvermoon`) now match the character.
+- Chat text is left alone while Retail locks chat messaging, and protected (secret) chat text is never touched.
+
 ## [1.2.2] - 2026-10-25
 
 ### Changed
 - Updated for Retail patch 12.1.5, so the addon is no longer flagged as out of date.
 - Messages that would go over the chat length limit once signed are now sent unsigned, instead of losing their last words.
-
-### Fixed
-- Settings from Name2ChatSafe are now imported reliably. Previously Azeroth Signature could load before Name2ChatSafe and miss its settings.
 
 ## [1.2.1] - 2026-10-25
 
@@ -53,5 +68,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Excluded characters list, with comma-separated names.
 - Options panel under *Options → AddOns → Azeroth Signature*.
 - Messages are never signed twice, and nothing is modified during combat.
-- Automatic import of settings from the earlier Name2ChatSafe addon.
 - Support for **Retail** (Interface 120000).

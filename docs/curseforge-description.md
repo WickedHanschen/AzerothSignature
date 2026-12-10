@@ -9,7 +9,7 @@ Azeroth Signature automatically adds a signature of your choice to the chat mess
 ## What you get
 
 - **Automatic signature:** type as usual, and your prefix is added when you press Enter
-- **Channel control:** Say, Yell, Party, Raid, Instance Chat, Guild, Officer, Whisper and custom channels, one checkbox each (with All / None buttons)
+- **Channel control:** Say, Yell, Party, Raid, Instance Chat, Guild, Officer, Whisper and custom channels, one switch each (with All / None buttons)
 - **Excluded characters:** list the characters that should stay unsigned, or click *Add current*
 - **Live preview** in the options, so you see exactly how your messages will look
 - **Smart rules:** slash commands are never signed, a message is never signed twice, and nothing is touched during combat
@@ -30,12 +30,12 @@ Azeroth Signature automatically adds a signature of your choice to the chat mess
 1. Type `/azsig` to open the settings.
 2. **Change the default signature** (it starts as `<MyMain>`).
 3. Tick your channels, list any excluded characters.
-4. Click **Save Settings**. Changes apply once saved.
+4. Changes are saved automatically.
 5. Chat as usual.
 
 ## Compatibility
 
-**Retail 12.0** and **WoW Forever** (tested). Other Classic versions are not officially supported.
+Supports **Retail 12.0 – 12.1.5** and **WoW Forever 1.60.1** with the same download. Other Classic versions are not officially supported.
 
 ## FAQ
 
@@ -43,9 +43,7 @@ Azeroth Signature automatically adds a signature of your choice to the chat mess
 
 **Does the signature count towards the 255-character limit?** Yes, it's part of the message.
 
-**Coming from Name2ChatSafe?** Your settings are imported automatically.
-
-**Can I leave the signature empty to disable it?** No. Untick *Enable automatic signature* instead.
+**Can I leave the signature empty to disable it?** Yes, messages are then sent as typed, but the *Enabled* switch is the clearer way.
 
 ## Feedback
 
