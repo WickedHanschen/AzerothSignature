@@ -9,6 +9,8 @@ local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 local ICON = "Interface\\Icons\\INV_Misc_Note_01"
 local MAX_MESSAGE_BYTES = 255
 local MAX_PREFIX_LETTERS = 100
+local DEFAULT_MINIMAP_ANGLE = 220 -- degrees, lower left of the minimap
+local IS_RETAIL = WOW_PROJECT_ID ~= nil and WOW_PROJECT_ID == WOW_PROJECT_MAINLINE
 
 local COLORS = {
     accent    = { 0.84, 0.69, 0.36, 1 },
@@ -123,6 +125,14 @@ local function Initialize()
             AzerothSignatureDB.channels[channel.key] = true
         end
     end
+
+    if type(AzerothSignatureDB.minimap) ~= "table" then
+        AzerothSignatureDB.minimap = {}
+    end
+    if type(AzerothSignatureDB.minimap.angle) ~= "number" then
+        AzerothSignatureDB.minimap.angle = DEFAULT_MINIMAP_ANGLE
+    end
+    AzerothSignatureDB.minimap.hide = AzerothSignatureDB.minimap.hide == true
 end
 
 ------------------------------------------------------------
@@ -250,6 +260,195 @@ local function OnPreSendText(_, editBox)
     if not success then
         PrintMessage("Could not update chat text: " .. tostring(err))
     end
+end
+
+------------------------------------------------------------
+-- On/off switch, options window, minimap button
+------------------------------------------------------------
+
+local minimapButton
+local panelRefresh -- set by the options panel so it follows outside changes
+
+local function OpenOptions()
+    if settingsCategory and Settings and Settings.OpenToCategory then
+        Settings.OpenToCategory(settingsCategory:GetID())
+    elseif legacyPanel and InterfaceOptionsFrame_OpenToCategory then
+        -- Called twice: the legacy frame often ignores the first call.
+        InterfaceOptionsFrame_OpenToCategory(legacyPanel)
+        InterfaceOptionsFrame_OpenToCategory(legacyPanel)
+    end
+end
+
+local function UpdateMinimapIcon()
+    if not minimapButton then
+        return
+    end
+    local on = AzerothSignatureDB.enabled
+    minimapButton.icon:SetDesaturated(not on)
+    if on then
+        minimapButton.icon:SetVertexColor(1, 1, 1)
+    else
+        minimapButton.icon:SetVertexColor(0.6, 0.6, 0.6)
+    end
+end
+
+local function SetSigningEnabled(value, announce)
+    AzerothSignatureDB.enabled = value and true or false
+    UpdateMinimapIcon()
+    if panelRefresh then
+        panelRefresh()
+    end
+    if announce then
+        PrintMessage(AzerothSignatureDB.enabled
+            and "Signature |cff66dd77on|r."
+            or "Signature |cffff6666off|r.")
+    end
+end
+
+local function SetMinimapButtonShown(show, announce)
+    AzerothSignatureDB.minimap.hide = not show
+    if minimapButton then
+        minimapButton:SetShown(show)
+    end
+    if panelRefresh then
+        panelRefresh()
+    end
+    if announce then
+        PrintMessage(show and "Minimap button shown."
+            or "Minimap button hidden. Type /azsig minimap to bring it back.")
+    end
+end
+
+local function PositionMinimapButton()
+    local angle = math.rad(AzerothSignatureDB.minimap.angle or DEFAULT_MINIMAP_ANGLE)
+    local x, y = math.cos(angle), math.sin(angle)
+    local radius = Minimap:GetWidth() / 2 + (IS_RETAIL and 5 or 10)
+
+    -- Square minimaps (set by some UI addons): push the button to the edge.
+    local shape = GetMinimapShape and GetMinimapShape() or "ROUND"
+    if shape == "SQUARE" then
+        x = math.max(-1, math.min(1, x * 1.42))
+        y = math.max(-1, math.min(1, y * 1.42))
+    end
+
+    minimapButton:ClearAllPoints()
+    minimapButton:SetPoint("CENTER", Minimap, "CENTER", x * radius, y * radius)
+end
+
+local function ShowMinimapTooltip(owner)
+    local db = AzerothSignatureDB
+    local muted = COLORS.muted
+
+    GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
+    GameTooltip:SetText("Azeroth Signature", COLORS.accent[1], COLORS.accent[2], COLORS.accent[3])
+    GameTooltip:AddDoubleLine("Status",
+        db.enabled and "|cff66dd77On|r" or "|cffff6666Off|r",
+        muted[1], muted[2], muted[3], 1, 1, 1)
+
+    local signature = Trim(db.prefix)
+    if signature ~= "" then
+        GameTooltip:AddDoubleLine("Signature", EscapeText(signature),
+            muted[1], muted[2], muted[3], 1, 1, 1)
+    end
+    if db.enabled and IsCharacterExcluded() then
+        GameTooltip:AddLine("This character is excluded, so it doesn't sign.",
+            COLORS.warning[1], COLORS.warning[2], COLORS.warning[3], true)
+    end
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("|cffffffffLeft-click|r to turn the signature on or off", muted[1], muted[2], muted[3])
+    GameTooltip:AddLine("|cffffffffRight-click|r to open the settings", muted[1], muted[2], muted[3])
+    GameTooltip:AddLine("|cffffffffDrag|r to move this button", muted[1], muted[2], muted[3])
+    GameTooltip:Show()
+end
+
+-- Standard round minimap button, built without libraries. It has a global
+-- name so minimap-button collectors can pick it up.
+local function CreateMinimapButton()
+    if minimapButton or not Minimap then
+        return
+    end
+
+    local button = CreateFrame("Button", "AzerothSignatureMinimapButton", Minimap)
+    button:SetSize(31, 31)
+    button:SetFrameStrata("MEDIUM")
+    button:SetFrameLevel(Minimap:GetFrameLevel() + 8)
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    button:RegisterForDrag("LeftButton")
+    button:SetHighlightTexture(136477) -- UI-Minimap-ZoomButton-Highlight
+
+    local background = button:CreateTexture(nil, "BACKGROUND")
+    background:SetTexture(136467) -- UI-Minimap-Background
+
+    local icon = button:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(ICON)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    button.icon = icon
+
+    local border = button:CreateTexture(nil, "OVERLAY")
+    border:SetTexture(136430) -- MiniMap-TrackingBorder
+
+    if IS_RETAIL then
+        background:SetSize(24, 24)
+        background:SetPoint("CENTER")
+        icon:SetSize(18, 18)
+        icon:SetPoint("CENTER")
+        border:SetSize(50, 50)
+        border:SetPoint("TOPLEFT")
+    else
+        background:SetSize(20, 20)
+        background:SetPoint("TOPLEFT", 7, -5)
+        icon:SetSize(17, 17)
+        icon:SetPoint("TOPLEFT", 7, -6)
+        border:SetSize(53, 53)
+        border:SetPoint("TOPLEFT")
+    end
+
+    button:SetScript("OnClick", function(self, mouseButton)
+        -- A drag ends with a mouse-up; don't treat it as a click.
+        if self.dragStoppedAt and GetTime() - self.dragStoppedAt < 0.2 then
+            return
+        end
+        if mouseButton == "RightButton" then
+            OpenOptions()
+            return
+        end
+        SetSigningEnabled(not AzerothSignatureDB.enabled, true)
+        PlayClick(AzerothSignatureDB.enabled)
+        ShowMinimapTooltip(self)
+    end)
+
+    button:SetScript("OnDragStart", function(self)
+        self.dragging = true
+        GameTooltip:Hide()
+        self:SetScript("OnUpdate", function()
+            local mx, my = Minimap:GetCenter()
+            local px, py = GetCursorPosition()
+            local scale = Minimap:GetEffectiveScale()
+            px, py = px / scale, py / scale
+            AzerothSignatureDB.minimap.angle = math.deg(math.atan2(py - my, px - mx)) % 360
+            PositionMinimapButton()
+        end)
+    end)
+    button:SetScript("OnDragStop", function(self)
+        self.dragging = false
+        self.dragStoppedAt = GetTime()
+        self:SetScript("OnUpdate", nil)
+    end)
+
+    button:SetScript("OnEnter", function(self)
+        if not self.dragging then
+            ShowMinimapTooltip(self)
+        end
+    end)
+    button:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    minimapButton = button
+    PositionMinimapButton()
+    UpdateMinimapIcon()
+    button:SetShown(not AzerothSignatureDB.minimap.hide)
 end
 
 ------------------------------------------------------------
@@ -588,8 +787,7 @@ local function CreateOptions()
     end
 
     enabled.onChange = function(value)
-        db.enabled = value
-        UpdatePreview()
+        SetSigningEnabled(value)
     end
 
     prefixInput:HookScript("OnTextChanged", function(self, userInput)
@@ -764,6 +962,13 @@ local function CreateOptions()
     selectAll:SetScript("OnClick", function() SetAllChannels(true) end)
 
     -- Footer ------------------------------------------------
+    local minimapSwitch = CreateSwitch(panel, "Minimap button", "left-click turns the signature on or off")
+    minimapSwitch:FitWidth()
+    minimapSwitch:SetPoint("BOTTOMLEFT", 18, 44)
+    minimapSwitch.onChange = function(value)
+        SetMinimapButtonShown(value)
+    end
+
     local savedNote = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     savedNote:SetPoint("BOTTOMLEFT", 18, 22)
     savedNote:SetText("Changes are saved automatically.")
@@ -789,8 +994,16 @@ local function CreateOptions()
     end
 
     -- Load ---------------------------------------------------
-    local function LoadSettings()
+    -- Keeps the panel in step when the signature or the minimap button is
+    -- switched from the minimap or a slash command.
+    panelRefresh = function()
         enabled:SetChecked(db.enabled)
+        minimapSwitch:SetChecked(not db.minimap.hide)
+        UpdatePreview()
+    end
+
+    local function LoadSettings()
+        panelRefresh()
         prefixInput:SetText(Trim(db.prefix or DEFAULT_PREFIX))
         prefixInput:SetCursorPosition(0)
         nameInput:SetText("")
@@ -825,7 +1038,7 @@ local function CreateOptions()
 
         DisarmReset()
         db.prefix = DEFAULTS.prefix
-        db.enabled = DEFAULTS.enabled
+        SetSigningEnabled(DEFAULTS.enabled)
         db.excludedCharacter = DEFAULTS.excludedCharacter
         for _, channel in ipairs(CHANNELS) do
             db.channels[channel.key] = true
@@ -866,13 +1079,23 @@ local function RegisterChatHook()
 end
 
 SLASH_AZEROTHSIGNATURE1 = "/azsig"
-SlashCmdList["AZEROTHSIGNATURE"] = function()
-    if settingsCategory and Settings and Settings.OpenToCategory then
-        Settings.OpenToCategory(settingsCategory:GetID())
-    elseif legacyPanel and InterfaceOptionsFrame_OpenToCategory then
-        -- Called twice: the legacy frame often ignores the first call.
-        InterfaceOptionsFrame_OpenToCategory(legacyPanel)
-        InterfaceOptionsFrame_OpenToCategory(legacyPanel)
+SlashCmdList["AZEROTHSIGNATURE"] = function(message)
+    local command = Trim(message):lower()
+    local db = AzerothSignatureDB
+
+    if command == "" then
+        OpenOptions()
+    elseif command == "on" then
+        SetSigningEnabled(true, true)
+    elseif command == "off" then
+        SetSigningEnabled(false, true)
+    elseif command == "toggle" then
+        SetSigningEnabled(not db.enabled, true)
+    elseif command == "minimap" then
+        SetMinimapButtonShown(db.minimap.hide, true)
+    else
+        PrintMessage("Commands: /azsig (settings), /azsig on, /azsig off, "
+            .. "/azsig toggle, /azsig minimap (show or hide the minimap button)")
     end
 end
 
@@ -894,6 +1117,7 @@ frame:SetScript("OnEvent", function(_, event, addonName)
         initialized = true
         Initialize()
         CreateOptions()
+        CreateMinimapButton()
 
     elseif event == "PLAYER_LOGIN" then
         if hookRegistered then

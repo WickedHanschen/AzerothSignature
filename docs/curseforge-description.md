@@ -11,6 +11,7 @@ Azeroth Signature automatically adds a signature of your choice to the chat mess
 - **Automatic signature:** type as usual, and your prefix is added when you press Enter
 - **Channel control:** Say, Yell, Party, Raid, Instance Chat, Guild, Officer, Whisper and custom channels, one switch each (with All / None buttons)
 - **Excluded characters:** list the characters that should stay unsigned, or click *Add current*
+- **Minimap button:** left-click to turn the signature on or off, right-click for the settings
 - **Live preview** in the options, so you see exactly how your messages will look
 - **Smart rules:** slash commands are never signed, a message is never signed twice, and nothing is touched during combat
 - **Native settings panel** under *Options → AddOns → Azeroth Signature*, plus the `/azsig` shortcut

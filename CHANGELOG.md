@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Minimap button: left-click turns the signature on or off, right-click opens the settings, and you can drag it around the minimap. Its icon is greyed out while the signature is off.
+- **Minimap button** switch in the settings, and `/azsig minimap` to show or hide it.
+- `/azsig on`, `/azsig off` and `/azsig toggle` to switch the signature from chat.
+
 ### Changed
 - Modernised options panel: flat cards, on/off switches instead of checkboxes, flat buttons and text fields, and a chat-style live preview with a character counter.
 - Settings are saved as soon as you change them; the **Save Settings** button is gone.

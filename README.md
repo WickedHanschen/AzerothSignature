@@ -32,6 +32,7 @@ Make your mark on every message.
 - **Not on every character.** Add the characters that should stay unsigned and Azeroth Signature leaves them alone.
 - **Plays nice with commands.** Slash commands like `/dance` or `/roll` are never touched, and a message is never signed twice.
 - **Clean, native settings.** A single options panel with a live preview, right inside the game's own settings.
+- **One click on the minimap.** Turn the signature on or off from the minimap button, without opening any menu.
 - **Tiny and standalone.** One small addon, no dependencies, nothing running in the background.
 
 ## Ideas for your signature
@@ -60,6 +61,19 @@ Tick the channels that should carry your signature (all are ticked by default):
 > Say · Yell · Party · Raid · Instance Chat · Guild · Officer · Whisper · Custom channels (`/1`, `/2`, …)
 
 **All** and **None** buttons make it quick. If **Raid** is ticked, messages sent to **Instance Chat** are signed as well, because WoW reports `/raid` in an instance group as Instance Chat.
+
+### Minimap button
+
+A small button on the edge of the minimap shows at a glance whether the signature is on: its icon is greyed out when it's off.
+
+| Action | What it does |
+|---|---|
+| Left-click | Turn the signature on or off |
+| Right-click | Open the settings |
+| Drag | Move the button around the minimap |
+| Hover | Show the status, your signature, and whether this character is excluded |
+
+Hide it with the **Minimap button** switch at the bottom of the settings, or with `/azsig minimap` (type it again to bring it back). It has a global name (`AzerothSignatureMinimapButton`), so minimap-button collector addons can gather it.
 
 ### Excluded characters
 
@@ -108,6 +122,9 @@ Type a character name and press **Add** (or Enter); you can add several at once 
 | Command | What it does |
 |---|---|
 | `/azsig` | Open the Azeroth Signature settings |
+| `/azsig on` / `/azsig off` | Turn the signature on or off |
+| `/azsig toggle` | Switch the signature between on and off |
+| `/azsig minimap` | Show or hide the minimap button |
 
 ## Compatibility
 
