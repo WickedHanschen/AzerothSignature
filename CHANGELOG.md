@@ -3,7 +3,7 @@
 All notable changes to **Azeroth Signature** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-10
 
 ### Added
 - Minimap button: left-click turns the signature on or off, right-click opens the settings, and you can drag it around the minimap. Its icon is greyed out while the signature is off.

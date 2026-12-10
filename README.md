@@ -97,7 +97,7 @@ Type a character name and press **Add** (or Enter); you can add several at once 
 
 | Options |
 |---|
-| ![Options](docs/screenshots/options.png) |
+| ![Options](docs/screenshots/options.jpg) |
 
 **Manually:**
 
