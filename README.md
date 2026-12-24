@@ -28,7 +28,7 @@ Make your mark on every message.
 ## Why you'll like it
 
 - **Set it and forget it.** Type your message as usual; the signature is added for you when you press Enter.
-- **You pick where it shows.** Say, Yell, Party, Raid, Instance, Guild, Officer, Whisper and custom channels, each one a switch with its own signature if you want.
+- **You pick where it shows.** Say, Yell, Party, Raid, Instance, Guild, Officer, Whisper, Battle.net and custom channels, each one a switch with its own signature if you want.
 - **Different on every character.** Give a character its own signatures, or add the characters that should stay unsigned and Azeroth Signature leaves them alone.
 - **Plays nice with commands.** Slash commands like `/dance` or `/roll` are never touched, and a message is never signed twice.
 - **Clean, native settings.** A single options panel with a live preview, right inside the game's own settings.
@@ -54,6 +54,7 @@ Anything up to 100 characters works. A few favourites:
 - Turn the whole thing on or off with one switch
 - **Own signature per character:** turn on **Own signature for this character** to give the character you're playing its own signatures, channel ones included; all the others keep the shared ones
 - **Live preview** in the options, so you see exactly how a message will look: `<MyMain> Hello, Azeroth!`
+- **Try it** button: whispers yourself a message, so you see your signature in the real chat
 
 ### Channels
 
@@ -157,7 +158,7 @@ Signing, the options panel and `/azsig` behave the same on both clients. The add
 
 - **Signing:** the chat "before send" callback (`ChatFrame.OnEditBoxPreSendText`). Messages are only changed as you send them. The Guild & Communities window doesn't use that callback, so its messages are signed through `C_Club.SendMessage`.
 - **Options panel:** the game's own Settings window (*Options → AddOns*), built with standard frames and textures. It needs no libraries and no extra artwork.
-- **Retail-only protections:** on Retail, chat is also left alone while the game locks chat messaging (for example during some encounters), and protected chat text is never touched. On a client without these game features, such as Forever, the checks are simply skipped.
+- **Chat restrictions:** chat is left alone while the game locks chat messaging (for example during some encounters), and protected chat text is never touched. If a client does not have these restrictions, the checks do nothing.
 
 Other Classic versions (Era, Anniversary, Mists of Pandaria Classic) are not officially supported: the addon relies on a chat callback that these clients may not provide, in which case it shows a notice in chat and does nothing.
 
