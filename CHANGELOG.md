@@ -3,6 +3,27 @@
 All notable changes to **Azeroth Signature** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.0] - 2026-12-24
+
+### Added
+- **Signature per channel:** type a signature under a channel to use a different one there. Channels left empty use the main signature.
+- **Own signature for this character** switch: give a character its own signature, while the others keep using the shared one. Turning it off goes back to the shared signature and remembers the character's text. It covers the channel signatures too.
+- **Battle.net** whispers can be signed. Off by default.
+- **Communities:** messages sent from the Guild & Communities window are signed, and each community has its own switch and signature. Until you change them, communities follow **Custom channels**.
+- **Try it** button: whispers yourself a message with your signature.
+- **Sign in groups with guildmates**, **Don't sign with my own name**, **Tell me when signing is paused** and **Hide other players' signatures**, all off by default, in the new **Extras** card.
+- The minimap button and the preview show when signing is paused because the game restricts chat.
+- The minimap button's tooltip shows when the signature belongs to this character only.
+
+### Changed
+- Updated for Retail patch 12.1.7, so the addon is no longer flagged as out of date.
+- Messages are now signed in combat too. Signing only pauses while the game itself restricts chat (boss fights, Mythic+, PvP matches).
+- **Reset to defaults** also clears the channels', communities' and characters' own signatures.
+- The settings scroll when they don't fit in the window.
+
+### Fixed
+- On WoW Forever, characters can be excluded by their full name ("First Surname"), and **Add current** adds the full name, so other characters with the same first name keep signing.
+
 ## [1.3.0] - 2026-12-10
 
 ### Added

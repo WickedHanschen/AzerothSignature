@@ -38,13 +38,34 @@ local CHANNELS = {
     { key = "GUILD",         label = "Guild",           hint = "/g" },
     { key = "OFFICER",       label = "Officer",         hint = "/o" },
     { key = "WHISPER",       label = "Whisper",         hint = "/w" },
+    { key = "BN_WHISPER",    label = "Battle.net",      hint = "whispers", default = false },
     { key = "CHANNEL",       label = "Custom channels", hint = "/1, /2..." },
+}
+
+-- Communities are stored next to the channels, as "CLUB:<club id>".
+local CLUB_KEY = "CLUB:"
+
+local GROUP_CHANNELS = { PARTY = true, RAID = true, INSTANCE_CHAT = true }
+
+local EXTRAS = {
+    { key = "guildGroup", label = "Sign in groups with guildmates",
+      tooltip = "Signs Party, Raid and Instance chat, even if they're off above, while at least one guild member is in your group." },
+    { key = "skipOwnName", label = "Don't sign with my own name",
+      tooltip = "Leaves messages unsigned when the shared signature is the name of the character you're playing, such as <Aldric> on Aldric." },
+    { key = "pausedNotice", label = "Tell me when signing is paused",
+      tooltip = "Prints a note in chat, once per session, when the game stops addons from changing chat (boss fights, Mythic+, PvP matches)." },
+    { key = "hideIncoming", label = "Hide other players' signatures",
+      tooltip = "Removes a [signature], (signature), <signature> or {signature} from the start of other players' messages. Any other text in brackets at the start is removed too. Public channels aren't affected." },
 }
 
 local DEFAULTS = {
     prefix = DEFAULT_PREFIX,
     enabled = true,
     excludedCharacter = "",
+    guildGroup = false,
+    skipOwnName = false,
+    pausedNotice = false,
+    hideIncoming = false,
 }
 
 local settingsCategory, legacyPanel
@@ -122,7 +143,7 @@ local function Initialize()
 
     for _, channel in ipairs(CHANNELS) do
         if AzerothSignatureDB.channels[channel.key] == nil then
-            AzerothSignatureDB.channels[channel.key] = true
+            AzerothSignatureDB.channels[channel.key] = channel.default ~= false
         end
     end
 
@@ -133,25 +154,179 @@ local function Initialize()
         AzerothSignatureDB.minimap.angle = DEFAULT_MINIMAP_ANGLE
     end
     AzerothSignatureDB.minimap.hide = AzerothSignatureDB.minimap.hide == true
+
+    -- { [channel key] = prefix }; channels without an entry use the main one.
+    if type(AzerothSignatureDB.channelPrefixes) ~= "table" then
+        AzerothSignatureDB.channelPrefixes = {}
+    end
+
+    -- { ["Name-Realm"] = { enabled = bool, prefix = string, channelPrefixes = {} } }
+    if type(AzerothSignatureDB.characters) ~= "table" then
+        AzerothSignatureDB.characters = {}
+    end
 end
 
 ------------------------------------------------------------
 -- Core logic
 ------------------------------------------------------------
 
+-- Returns the first name and the full name. WoW Forever has the surname as a
+-- second value of UnitName; on Retail it is nil and both names are the same.
+local function GetPlayerNames()
+    local name, surname = UnitName("player")
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    if type(surname) == "string" and surname ~= "" then
+        return name, name .. " " .. surname
+    end
+    return name, name
+end
+
+local function GetCharacterKey()
+    local _, fullName = GetPlayerNames()
+    return fullName and (fullName .. "-" .. (GetRealmName() or ""))
+end
+
+-- This character's own signature entry, or nil if it uses the shared one.
+local function GetOwnSignature()
+    local key = GetCharacterKey()
+    local entry = key and AzerothSignatureDB.characters[key]
+    if type(entry) == "table" and entry.enabled then
+        return entry
+    end
+end
+
+-- The table holding this character's signatures (prefix and channelPrefixes):
+-- its own entry, or the saved variables themselves for the shared ones.
+local function GetSignatures()
+    local signatures = GetOwnSignature() or AzerothSignatureDB
+    if type(signatures.channelPrefixes) ~= "table" then
+        signatures.channelPrefixes = {}
+    end
+    return signatures
+end
+
+-- Communities follow Custom channels until they are switched on their own.
+local function IsChannelEnabled(channelKey)
+    local channels = AzerothSignatureDB.channels
+    local enabled = channels[channelKey]
+    if enabled == nil and channelKey:sub(1, #CLUB_KEY) == CLUB_KEY then
+        enabled = channels.CHANNEL
+    end
+    return enabled == true
+end
+
+-- The signature for a channel, or the main one if channelKey is nil or the
+-- channel has none of its own.
+local function GetPrefix(channelKey)
+    local signatures = GetSignatures()
+    local prefixes = signatures.channelPrefixes
+    local prefix = channelKey and prefixes[channelKey]
+
+    -- /raid inside an instance group arrives as INSTANCE_CHAT, so Raid's
+    -- signature applies there unless Instance is on and has its own.
+    if channelKey == "INSTANCE_CHAT" then
+        local channels = AzerothSignatureDB.channels
+        if not channels.INSTANCE_CHAT then
+            prefix = nil
+        end
+        if not prefix and channels.RAID then
+            prefix = prefixes.RAID
+        end
+    elseif not prefix and channelKey and channelKey:sub(1, #CLUB_KEY) == CLUB_KEY then
+        prefix = prefixes.CHANNEL
+    end
+
+    return prefix or signatures.prefix or DEFAULT_PREFIX
+end
+
+-- Saves the typed text as a signature; an empty channel signature goes back
+-- to the main one.
+local function SetPrefix(text, channelKey)
+    local signature = Trim(text)
+    local prefix = signature == "" and "" or (signature .. " ")
+    local signatures = GetSignatures()
+    if channelKey then
+        signatures.channelPrefixes[channelKey] = prefix ~= "" and prefix or nil
+    else
+        signatures.prefix = prefix
+    end
+end
+
+-- Turning this off keeps the character's text, so it's there if it is
+-- turned on again. The first time, it starts from the shared signatures.
+local function SetOwnSignatureEnabled(value)
+    local key = GetCharacterKey()
+    if not key then
+        return
+    end
+    local characters = AzerothSignatureDB.characters
+    if type(characters[key]) ~= "table" then
+        if not value then
+            return
+        end
+        local channelPrefixes = {}
+        for channelKey, prefix in pairs(AzerothSignatureDB.channelPrefixes) do
+            channelPrefixes[channelKey] = prefix
+        end
+        characters[key] = {
+            prefix = AzerothSignatureDB.prefix or DEFAULT_PREFIX,
+            channelPrefixes = channelPrefixes,
+        }
+    end
+    characters[key].enabled = value and true or false
+end
+
 local function IsCharacterExcluded()
-    local playerName = UnitName("player")
-    if not playerName then
+    local firstName, fullName = GetPlayerNames()
+    if not firstName then
         return false
     end
-    local playerKey = NameKey(playerName)
+    local firstKey, fullKey = NameKey(firstName), NameKey(fullName)
 
+    -- On WoW Forever, "First" excludes every character with that first name
+    -- and "First Surname" only that one.
     for _, name in ipairs(ParseNames(AzerothSignatureDB.excludedCharacter)) do
-        if NameKey(name) == playerKey then
+        local key = NameKey(name)
+        if key == firstKey or key == fullKey then
             return true
         end
     end
 
+    return false
+end
+
+-- True if the shared signature is just this character's name, ignoring
+-- brackets and other punctuation around it: "<Aldric>" on Aldric.
+local function IsOwnName(prefix)
+    local firstName, fullName = GetPlayerNames()
+    if not firstName or GetOwnSignature() then
+        return false
+    end
+    local text = prefix:gsub("^[%p%s]+", ""):gsub("[%p%s]+$", ""):lower()
+    return text == firstName:lower() or text == fullName:lower()
+end
+
+local function IsSecret(value)
+    return issecretvalue ~= nil and issecretvalue(value) or false
+end
+
+local function IsGroupedWithGuildmate()
+    if not (IsInGroup and UnitIsInMyGuild and IsInGroup()) then
+        return false
+    end
+    local raid = IsInRaid()
+    local count = raid and GetNumGroupMembers() or GetNumSubgroupMembers()
+    for i = 1, count do
+        local unit = (raid and "raid" or "party") .. i
+        if not UnitIsUnit(unit, "player") then
+            local inGuild = UnitIsInMyGuild(unit)
+            if not IsSecret(inGuild) and inGuild then
+                return true
+            end
+        end
+    end
     return false
 end
 
@@ -171,12 +346,9 @@ local function GetChatType(editBox)
     return chatType
 end
 
+-- The game can stop addons from touching chat (boss fights, Mythic+, PvP
+-- matches). Nothing is signed until it lifts.
 local function IsChatLocked()
-    -- Never modify outgoing chat text during combat (Retail restrictions).
-    if InCombatLockdown and InCombatLockdown() then
-        return true
-    end
-    -- Retail 12.x can lock chat messaging during encounters.
     if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
         local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
         if ok and locked then
@@ -186,62 +358,33 @@ local function IsChatLocked()
     return false
 end
 
-local function OnPreSendText(_, editBox)
+-- Returns the signed text, or nil if the message must be sent as typed.
+local function SignText(text, channelKey)
     local db = AzerothSignatureDB
-    if not db or not db.enabled then
+    if not db or not db.enabled or IsChatLocked() or IsCharacterExcluded() then
         return
     end
 
-    if IsChatLocked() then
+    -- Secret (protected) strings can't be compared or changed by addons,
+    -- so check for them before touching the text at all.
+    if IsSecret(text) or type(text) ~= "string" or text == "" then
         return
     end
 
-    if IsCharacterExcluded() then
-        return
-    end
-
-    -- Fall back to the active edit box if the callback didn't provide one.
-    if type(editBox) ~= "table" and type(editBox) ~= "userdata" then
-        editBox = nil
-    end
-    if not editBox or type(editBox.GetText) ~= "function" then
-        editBox = ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()
-    end
-    if not editBox or type(editBox.GetText) ~= "function" then
-        return
-    end
-
-    local chatType = GetChatType(editBox)
-    if not chatType then
-        return
-    end
-
-    local channels = db.channels or {}
-    local enabled = channels[chatType]
-
+    local enabled = IsChannelEnabled(channelKey)
     -- /raid inside an instance group is reported as INSTANCE_CHAT.
-    if chatType == "INSTANCE_CHAT" and channels.RAID then
+    if channelKey == "INSTANCE_CHAT" and db.channels.RAID then
         enabled = true
+    end
+    if not enabled and db.guildGroup and GROUP_CHANNELS[channelKey] then
+        enabled = IsGroupedWithGuildmate()
     end
     if not enabled then
         return
     end
 
-    local prefix = db.prefix or DEFAULT_PREFIX
-    if prefix == "" then
-        return
-    end
-
-    local ok, text = pcall(editBox.GetText, editBox)
-    if not ok then
-        return
-    end
-    -- Secret (protected) strings can't be compared or changed by addons,
-    -- so check for them before touching the text at all.
-    if issecretvalue and issecretvalue(text) then
-        return
-    end
-    if type(text) ~= "string" or text == "" then
+    local prefix = GetPrefix(channelKey)
+    if prefix == "" or (db.skipOwnName and IsOwnName(prefix)) then
         return
     end
 
@@ -256,10 +399,225 @@ local function OnPreSendText(_, editBox)
         return
     end
 
-    local success, err = pcall(editBox.SetText, editBox, prefix .. text)
+    return prefix .. text
+end
+
+-- Community channels are named "Community:<club id>:<stream id>".
+local function GetCommunityKey(editBox)
+    local ok, clubId = pcall(function()
+        local target = editBox:GetAttribute("channelTarget")
+        local _, name = GetChannelName(target)
+        if not IsSecret(name) and type(name) == "string" then
+            return name:match("^Community:([^:]+):")
+        end
+    end)
+    if ok and clubId then
+        return CLUB_KEY .. clubId
+    end
+end
+
+local function OnPreSendText(_, editBox)
+    -- Fall back to the active edit box if the callback didn't provide one.
+    if type(editBox) ~= "table" and type(editBox) ~= "userdata" then
+        editBox = nil
+    end
+    if not editBox or type(editBox.GetText) ~= "function" then
+        editBox = ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()
+    end
+    if not editBox or type(editBox.GetText) ~= "function" then
+        return
+    end
+
+    local chatType = GetChatType(editBox)
+    if IsSecret(chatType) or type(chatType) ~= "string" then
+        return
+    end
+    if chatType == "CHANNEL" then
+        chatType = GetCommunityKey(editBox) or chatType
+    end
+
+    local ok, text = pcall(editBox.GetText, editBox)
+    local signed = ok and SignText(text, chatType)
+    if not signed then
+        return
+    end
+
+    local success, err = pcall(editBox.SetText, editBox, signed)
     if not success then
         PrintMessage("Could not update chat text: " .. tostring(err))
     end
+end
+
+------------------------------------------------------------
+-- Guild & Communities window
+------------------------------------------------------------
+
+-- The window shows guild and officer chat too; those follow their channels.
+local function GetClubChannelKey(clubId, streamId)
+    local club = C_Club.GetClubInfo(clubId)
+    if club and club.clubType == Enum.ClubType.Guild then
+        local stream = C_Club.GetStreamInfo(clubId, streamId)
+        if stream and stream.streamType == Enum.ClubStreamType.Officer then
+            return "OFFICER"
+        end
+        return "GUILD"
+    end
+    return CLUB_KEY .. tostring(clubId)
+end
+
+-- The window's chat box doesn't trigger the "before send" callback: it sends
+-- through C_Club.SendMessage. Whatever happens here, the message goes out.
+local function HookCommunities()
+    if not C_Club or type(C_Club.SendMessage) ~= "function" then
+        return
+    end
+    local original = C_Club.SendMessage
+    C_Club.SendMessage = function(clubId, streamId, message, ...)
+        if AzerothSignatureDB.enabled and not IsChatLocked() then
+            local ok, signed = pcall(function()
+                return SignText(message, GetClubChannelKey(clubId, streamId))
+            end)
+            if ok and signed then
+                message = signed
+            end
+        end
+        return original(clubId, streamId, message, ...)
+    end
+end
+
+local lastCommunities = {}
+
+-- The player's communities as { key, name }, without the guild. While the
+-- game hides the data, the last readable list is returned.
+local function GetCommunities()
+    if not C_Club or not C_Club.GetSubscribedClubs then
+        return lastCommunities
+    end
+    local ok, clubs = pcall(C_Club.GetSubscribedClubs)
+    if not ok or IsSecret(clubs) or type(clubs) ~= "table" then
+        return lastCommunities
+    end
+    local list = {}
+    for _, club in ipairs(clubs) do
+        if IsSecret(club.clubId) or IsSecret(club.clubType) or IsSecret(club.name) then
+            return lastCommunities
+        end
+        if club.clubType == Enum.ClubType.BattleNet
+            or club.clubType == Enum.ClubType.Character then
+            list[#list + 1] = {
+                key = CLUB_KEY .. tostring(club.clubId),
+                name = club.name or tostring(club.clubId),
+            }
+        end
+    end
+    table.sort(list, function(a, b) return a.name < b.name end)
+    lastCommunities = list
+    return list
+end
+
+------------------------------------------------------------
+-- Test message
+------------------------------------------------------------
+
+-- Whispers yourself the main signature, whatever the channel settings are.
+local function SendTestMessage()
+    local _, fullName = GetPlayerNames()
+    local prefix = GetPrefix()
+    if not fullName then
+        return
+    elseif prefix == "" then
+        PrintMessage("Type a signature first.")
+        return
+    elseif IsChatLocked() then
+        PrintMessage("The game is restricting chat right now. Try again later.")
+        return
+    end
+    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if not send or not pcall(send, prefix .. "Hello, Azeroth!", "WHISPER", nil, fullName) then
+        PrintMessage("Could not send the test message.")
+    end
+end
+
+------------------------------------------------------------
+-- Hiding other players' signatures
+------------------------------------------------------------
+
+-- Public channels are left out: "[LFM]" and the like are common there.
+local INCOMING_EVENTS = {
+    "CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_GUILD", "CHAT_MSG_OFFICER",
+    "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER", "CHAT_MSG_RAID",
+    "CHAT_MSG_RAID_LEADER", "CHAT_MSG_RAID_WARNING", "CHAT_MSG_INSTANCE_CHAT",
+    "CHAT_MSG_INSTANCE_CHAT_LEADER", "CHAT_MSG_WHISPER", "CHAT_MSG_BN_WHISPER",
+    "CHAT_MSG_COMMUNITIES_CHANNEL",
+}
+
+-- "((" comes first, so "(( OOC )) hi" isn't read as a single bracket.
+local INCOMING_PATTERNS = {
+    "^%(%(([^%(%)|]+)%)%) +(.+)$",
+    "^%(([^%(%)|]+)%) +(.+)$",
+    "^%[([^%[%]|]+)%] +(.+)$",
+    "^<([^<>|]+)> +(.+)$",
+    "^{([^{}|]+)} +(.+)$",
+}
+
+local RAID_MARKERS = {
+    star = true, circle = true, diamond = true, triangle = true,
+    moon = true, square = true, cross = true, x = true, skull = true,
+}
+
+local function IsRaidMarker(name)
+    name = name:lower()
+    return RAID_MARKERS[name] or name:match("^rt[1-8]$") ~= nil
+        or (type(ICON_TAG_LIST) == "table" and ICON_TAG_LIST[name] ~= nil)
+end
+
+local function StripSignature(text)
+    for _, pattern in ipairs(INCOMING_PATTERNS) do
+        local name, rest = text:match(pattern)
+        if name then
+            if #name > MAX_PREFIX_LETTERS
+                or (text:sub(1, 1) == "{" and IsRaidMarker(name)) then
+                return
+            end
+            return rest
+        end
+    end
+end
+
+local function IncomingFilter(_, _, text, author, ...)
+    if not AzerothSignatureDB.hideIncoming or IsChatLocked()
+        or IsSecret(text) or type(text) ~= "string" then
+        return false
+    end
+    local guid = select(10, ...) -- 12th argument of the chat events
+    if IsSecret(guid) or (guid and guid == UnitGUID("player")) then
+        return false
+    end
+    local stripped = StripSignature(text)
+    if stripped then
+        return false, stripped, author, ...
+    end
+    return false
+end
+
+-- The filter is only registered while the option is on.
+local filterActive = false
+local function UpdateIncomingFilter()
+    local wanted = AzerothSignatureDB.hideIncoming and true or false
+    if wanted == filterActive then
+        return
+    end
+    local utils = ChatFrameUtil or {}
+    local add = utils.AddMessageEventFilter or ChatFrame_AddMessageEventFilter
+    local remove = utils.RemoveMessageEventFilter or ChatFrame_RemoveMessageEventFilter
+    local change = wanted and add or remove
+    if not change then
+        return
+    end
+    for _, event in ipairs(INCOMING_EVENTS) do
+        change(event, IncomingFilter)
+    end
+    filterActive = wanted
 end
 
 ------------------------------------------------------------
@@ -267,6 +625,8 @@ end
 ------------------------------------------------------------
 
 local minimapButton
+local paused = false -- true while the game keeps addons out of chat
+local pausedNoticeShown = false
 local panelRefresh -- set by the options panel so it follows outside changes
 
 local function OpenOptions()
@@ -283,13 +643,43 @@ local function UpdateMinimapIcon()
     if not minimapButton then
         return
     end
-    local on = AzerothSignatureDB.enabled
+    local on = AzerothSignatureDB.enabled and not paused
     minimapButton.icon:SetDesaturated(not on)
     if on then
         minimapButton.icon:SetVertexColor(1, 1, 1)
     else
         minimapButton.icon:SetVertexColor(0.6, 0.6, 0.6)
     end
+end
+
+local function UpdatePaused()
+    local locked = IsChatLocked()
+    if locked == paused then
+        return
+    end
+    paused = locked
+    UpdateMinimapIcon()
+    if panelRefresh then
+        panelRefresh()
+    end
+    local db = AzerothSignatureDB
+    if paused and db.enabled and db.pausedNotice and not pausedNoticeShown then
+        pausedNoticeShown = true
+        PrintMessage("Signing is paused while the game restricts chat. "
+            .. "It resumes automatically.")
+    end
+end
+
+-- Chat is only restricted inside instances, so it's only checked there.
+local pausedTicker
+local function WatchPaused()
+    if IsInInstance() then
+        pausedTicker = pausedTicker or C_Timer.NewTicker(1, UpdatePaused)
+    elseif pausedTicker then
+        pausedTicker:Cancel()
+        pausedTicker = nil
+    end
+    UpdatePaused()
 end
 
 local function SetSigningEnabled(value, announce)
@@ -345,10 +735,16 @@ local function ShowMinimapTooltip(owner)
         db.enabled and "|cff66dd77On|r" or "|cffff6666Off|r",
         muted[1], muted[2], muted[3], 1, 1, 1)
 
-    local signature = Trim(db.prefix)
+    local signature = Trim(GetPrefix())
     if signature ~= "" then
-        GameTooltip:AddDoubleLine("Signature", EscapeText(signature),
+        GameTooltip:AddDoubleLine(
+            GetOwnSignature() and "Signature (this character)" or "Signature",
+            EscapeText(signature),
             muted[1], muted[2], muted[3], 1, 1, 1)
+    end
+    if db.enabled and paused then
+        GameTooltip:AddLine("Paused: the game is restricting chat. Signing resumes automatically.",
+            COLORS.warning[1], COLORS.warning[2], COLORS.warning[3], true)
     end
     if db.enabled and IsCharacterExcluded() then
         GameTooltip:AddLine("This character is excluded, so it doesn't sign.",
@@ -627,6 +1023,9 @@ local function CreateFlatInput(parent, placeholderText)
 
     box.placeholder = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     box.placeholder:SetPoint("LEFT", 10, 0)
+    box.placeholder:SetPoint("RIGHT", -10, 0)
+    box.placeholder:SetJustifyH("LEFT")
+    box.placeholder:SetWordWrap(false)
     box.placeholder:SetText(placeholderText or "")
     box.placeholder:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 0.7)
 
@@ -724,16 +1123,64 @@ local function CreateOptions()
         versionText:SetTextColor(unpack(COLORS.muted))
     end
 
+    -- Cards scroll between the header and the footer ---------
+    local scroll = CreateFrame("ScrollFrame", "AzerothSignatureOptionsScroll", panel,
+        "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 16, -70)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 78)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(600, 1)
+    scroll:SetScrollChild(content)
+
+    local sigCard, exclCard, chanCard, commCard, extraCard
+
+    -- Fits the scroll area to the cards; the bar only shows when needed.
+    local function UpdateScroll()
+        if not extraCard then
+            return
+        end
+        local height = sigCard:GetHeight() + 10 + exclCard:GetHeight() + 10
+            + chanCard:GetHeight() + 10 + extraCard:GetHeight()
+        if commCard:IsShown() then
+            height = height + 10 + commCard:GetHeight()
+        end
+        content:SetHeight(height)
+        local overflows = height > scroll:GetHeight() + 1
+        if not overflows then
+            scroll:SetVerticalScroll(0)
+        end
+        local bar = scroll.ScrollBar or _G.AzerothSignatureOptionsScrollScrollBar
+        if bar then
+            bar:SetShown(overflows)
+        end
+    end
+    scroll:HookScript("OnSizeChanged", function(_, width)
+        if width and width > 0 then
+            content:SetWidth(width)
+        end
+        UpdateScroll()
+    end)
+
     -- Card 1: Signature -------------------------------------
-    local sigCard = CreateCard(panel, "Signature",
+    sigCard = CreateCard(content, "Signature",
         "Added in front of every message you send in the channels below.")
     sigCard:SetHeight(128)
-    sigCard:SetPoint("TOPLEFT", 16, -70)
-    sigCard:SetPoint("TOPRIGHT", -16, -70)
+    sigCard:SetPoint("TOPLEFT", 0, 0)
+    sigCard:SetPoint("TOPRIGHT", 0, 0)
 
     local enabled = CreateSwitch(sigCard, "Enabled")
     enabled:FitWidth()
     enabled:SetPoint("TOPRIGHT", -14, -12)
+
+    local testButton = CreateFlatButton(sigCard, "Try it", 56, "ghost")
+    testButton:SetPoint("RIGHT", enabled, "LEFT", -12, 0)
+    testButton:SetScript("OnClick", function(self)
+        SendTestMessage()
+        self:Disable()
+        C_Timer.After(1.5, function() self:Enable() end)
+    end)
+    AttachTooltip(testButton, "Try it",
+        "Whispers yourself a message with the main signature, so you see it in chat.")
 
     local prefixLabel = CreateFieldLabel(sigCard, "Signature")
     prefixLabel:SetPoint("TOPLEFT", 16, -56)
@@ -756,6 +1203,14 @@ local function CreateOptions()
     local previewLabel = CreateFieldLabel(sigCard, "Preview")
     previewLabel:SetPoint("TOPLEFT", sigCard, "TOP", 8, -56)
 
+    local ownSwitch = CreateSwitch(sigCard, "Own signature for this character")
+    ownSwitch:FitWidth()
+    ownSwitch:SetPoint("TOPLEFT", sigCard, "TOP", 8, -100)
+    AttachTooltip(ownSwitch, "Own signature for this character",
+        "On: the signatures you type here and under the channels are used only by the "
+        .. "character you're playing. Off: this character uses the signatures shared by "
+        .. "all your characters.")
+
     local previewBox = CreateFrame("Frame", nil, sigCard, "BackdropTemplate")
     previewBox:SetPoint("TOPLEFT", sigCard, "TOP", 8, -70)
     previewBox:SetPoint("TOPRIGHT", -16, -70)
@@ -768,6 +1223,9 @@ local function CreateOptions()
     preview:SetJustifyH("LEFT")
     preview:SetWordWrap(false)
 
+    -- Set by the Channels card.
+    local RefreshChannelInputs, LoadChannelInputs
+
     local function UpdatePreview()
         local signature = Trim(prefixInput:GetText())
         counter:SetFormattedText("%d / %d", prefixInput:GetNumLetters(), MAX_PREFIX_LETTERS)
@@ -775,6 +1233,9 @@ local function CreateOptions()
         if not enabled:GetChecked() then
             preview:SetText("Signing is turned off.")
             preview:SetTextColor(unpack(COLORS.muted))
+        elseif paused then
+            preview:SetText("Paused while the game restricts chat.")
+            preview:SetTextColor(unpack(COLORS.warning))
         elseif signature == "" then
             preview:SetText("No signature set, so messages are sent as typed.")
             preview:SetTextColor(unpack(COLORS.warning))
@@ -784,6 +1245,10 @@ local function CreateOptions()
                 EscapeText(name), EscapeText(signature)))
             preview:SetTextColor(1, 1, 1)
         end
+
+        if RefreshChannelInputs then
+            RefreshChannelInputs()
+        end
     end
 
     enabled.onChange = function(value)
@@ -792,14 +1257,28 @@ local function CreateOptions()
 
     prefixInput:HookScript("OnTextChanged", function(self, userInput)
         if userInput then
-            local signature = Trim(self:GetText())
-            db.prefix = signature == "" and "" or (signature .. " ")
+            SetPrefix(self:GetText())
         end
         UpdatePreview()
     end)
 
+    -- Shows the signatures this character uses: its own or the shared ones.
+    local function LoadSignature()
+        ownSwitch:SetChecked(GetOwnSignature() ~= nil)
+        prefixInput:SetText(Trim(GetPrefix()))
+        prefixInput:SetCursorPosition(0)
+        LoadChannelInputs()
+        UpdatePreview()
+    end
+
+    ownSwitch.onChange = function(value)
+        prefixInput:ClearFocus()
+        SetOwnSignatureEnabled(value)
+        LoadSignature()
+    end
+
     -- Card 2: Exclusions ------------------------------------
-    local exclCard = CreateCard(panel, "Excluded characters",
+    exclCard = CreateCard(content, "Excluded characters",
         "Messages from these characters are never signed.")
     exclCard:SetHeight(140)
     exclCard:SetPoint("TOPLEFT", sigCard, "BOTTOMLEFT", 0, -10)
@@ -862,6 +1341,7 @@ local function CreateOptions()
         local areaHeight = #names == 0 and 16 or (y + chipHeight)
         chipArea:SetHeight(areaHeight)
         exclCard:SetHeight(92 + areaHeight + 16)
+        UpdateScroll()
 
         laying = false
     end
@@ -902,54 +1382,148 @@ local function CreateOptions()
     nameInput:SetScript("OnEnterPressed", AddFromInput)
 
     addCurrent:SetScript("OnClick", function()
-        local name = UnitName("player")
-        if name then
-            AddNames(name)
+        local _, fullName = GetPlayerNames()
+        if fullName then
+            AddNames(fullName)
         end
     end)
     AttachTooltip(addCurrent, "Add current character",
         "Adds the character you're playing right now to the list.")
 
     -- Card 3: Channels --------------------------------------
-    local chanCard = CreateCard(panel, "Channels",
-        "Choose where your signature is added.")
+    chanCard = CreateCard(content, "Channels",
+        "Type a signature under a channel to use a different one there.")
     chanCard:SetPoint("TOPLEFT", exclCard, "BOTTOMLEFT", 0, -10)
     chanCard:SetPoint("TOPRIGHT", exclCard, "BOTTOMRIGHT", 0, -10)
 
-    local switches = {}
-    for _, channel in ipairs(CHANNELS) do
-        local switch = CreateSwitch(chanCard, channel.label, channel.hint)
-        switch.onChange = function(value)
-            db.channels[channel.key] = value
+    -- Card 4: Communities (only shown if there are any) ------
+    commCard = CreateCard(content, "Communities",
+        "These follow Custom channels until you change them here.")
+    commCard:SetPoint("TOPLEFT", chanCard, "BOTTOMLEFT", 0, -10)
+    commCard:SetPoint("TOPRIGHT", chanCard, "BOTTOMRIGHT", 0, -10)
+    commCard:Hide()
+
+    -- A cell is a switch with a signature field below it. cell.key is the
+    -- channel or community it belongs to.
+    local channelCells, communityCells, communityPool = {}, {}, {}
+
+    local function CreateCell(card, label, hint)
+        local cell = {}
+        cell.switch = CreateSwitch(card, label, hint)
+        cell.switch.onChange = function(value)
+            db.channels[cell.key] = value
+            RefreshChannelInputs()
         end
-        if channel.tooltip then
-            AttachTooltip(switch, channel.label, channel.tooltip)
-        end
-        switches[channel.key] = switch
+
+        cell.input = CreateFlatInput(card)
+        cell.input:SetMaxLetters(MAX_PREFIX_LETTERS)
+        cell.input:SetScript("OnEnterPressed", cell.input.ClearFocus)
+        cell.input:HookScript("OnTextChanged", function(self, userInput)
+            if userInput then
+                SetPrefix(self:GetText(), cell.key)
+                RefreshChannelInputs()
+            end
+        end)
+        return cell
     end
 
-    local function LayoutChannels()
-        local width = chanCard:GetWidth()
+    for i, channel in ipairs(CHANNELS) do
+        local cell = CreateCell(chanCard, channel.label, channel.hint)
+        cell.key = channel.key
+        if channel.tooltip then
+            AttachTooltip(cell.switch, channel.label, channel.tooltip)
+        end
+        channelCells[i] = cell
+    end
+
+    -- Empty fields show the signature that is used instead; the fields of
+    -- channels that are off are dimmed.
+    RefreshChannelInputs = function()
+        for _, cells in ipairs({ channelCells, communityCells }) do
+            for _, cell in ipairs(cells) do
+                local on = IsChannelEnabled(cell.key)
+                local signature = Trim(GetPrefix(cell.key))
+                cell.switch:SetChecked(on)
+                cell.input.placeholder:SetText(signature == "" and "No signature"
+                    or ("Uses " .. EscapeText(signature)))
+                cell.input:SetAlpha(on and 1 or 0.45)
+            end
+        end
+    end
+
+    LoadChannelInputs = function()
+        local prefixes = GetSignatures().channelPrefixes
+        for _, cells in ipairs({ channelCells, communityCells }) do
+            for _, cell in ipairs(cells) do
+                cell.input:ClearFocus()
+                cell.input:SetText(Trim(prefixes[cell.key]))
+                cell.input:SetCursorPosition(0)
+            end
+        end
+    end
+
+    local function LayoutCells(card, cells)
+        local width = card:GetWidth()
         local cols = (width and width >= 560) and 3 or 2
         local colWidth = ((width and width > 0) and (width - 32) or 600) / cols
-        for i, channel in ipairs(CHANNELS) do
-            local switch = switches[channel.key]
+        for i, cell in ipairs(cells) do
             local col = (i - 1) % cols
             local row = math.floor((i - 1) / cols)
-            switch:ClearAllPoints()
-            switch:SetPoint("TOPLEFT", 16 + col * colWidth, -58 - row * 30)
-            switch:SetWidth(colWidth - 14)
+            cell.switch:ClearAllPoints()
+            cell.switch:SetPoint("TOPLEFT", 16 + col * colWidth, -54 - row * 62)
+            cell.switch:SetWidth(colWidth - 14)
+            if cell.isCommunity then
+                cell.switch.label:SetWidth(colWidth - 54)
+            end
+            cell.input:ClearAllPoints()
+            cell.input:SetPoint("TOPLEFT", cell.switch, "BOTTOMLEFT", 0, -2)
+            cell.input:SetWidth(colWidth - 14)
         end
-        chanCard:SetHeight(58 + math.ceil(#CHANNELS / cols) * 30 + 6)
+        card:SetHeight(54 + math.ceil(#cells / cols) * 62 + 4)
+        UpdateScroll()
     end
-    LayoutChannels()
-    chanCard:SetScript("OnSizeChanged", LayoutChannels)
+    LayoutCells(chanCard, channelCells)
+    chanCard:SetScript("OnSizeChanged", function()
+        LayoutCells(chanCard, channelCells)
+    end)
+    commCard:SetScript("OnSizeChanged", function()
+        LayoutCells(commCard, communityCells)
+    end)
+
+    -- Matches the cells to the communities the player is in right now.
+    local function LoadCommunities()
+        wipe(communityCells)
+        for i, community in ipairs(GetCommunities()) do
+            local cell = communityPool[i]
+            if not cell then
+                cell = CreateCell(commCard, "")
+                cell.isCommunity = true
+                cell.switch.label:SetJustifyH("LEFT")
+                cell.switch.label:SetWordWrap(false)
+                communityPool[i] = cell
+            end
+            cell.key = community.key
+            cell.switch.label:SetText(EscapeText(community.name))
+            communityCells[i] = cell
+        end
+        for i, cell in ipairs(communityPool) do
+            cell.switch:SetShown(i <= #communityCells)
+            cell.input:SetShown(i <= #communityCells)
+        end
+
+        local any = #communityCells > 0
+        commCard:SetShown(any)
+        extraCard:ClearAllPoints()
+        extraCard:SetPoint("TOPLEFT", any and commCard or chanCard, "BOTTOMLEFT", 0, -10)
+        extraCard:SetPoint("TOPRIGHT", any and commCard or chanCard, "BOTTOMRIGHT", 0, -10)
+        LayoutCells(commCard, communityCells)
+    end
 
     local function SetAllChannels(value)
         for _, channel in ipairs(CHANNELS) do
-            switches[channel.key]:SetChecked(value)
             db.channels[channel.key] = value
         end
+        RefreshChannelInputs()
         PlayClick(value)
     end
 
@@ -960,6 +1534,31 @@ local function CreateOptions()
     local selectAll = CreateFlatButton(chanCard, "All", 56, "ghost")
     selectAll:SetPoint("RIGHT", selectNone, "LEFT", -6, 0)
     selectAll:SetScript("OnClick", function() SetAllChannels(true) end)
+
+    -- Card 5: Extras ----------------------------------------
+    extraCard = CreateCard(content, "Extras")
+    extraCard:SetPoint("TOPLEFT", chanCard, "BOTTOMLEFT", 0, -10)
+    extraCard:SetPoint("TOPRIGHT", chanCard, "BOTTOMRIGHT", 0, -10)
+    extraCard:SetHeight(38 + math.ceil(#EXTRAS / 2) * 28 + 8)
+
+    local extraSwitches = {}
+    for i, extra in ipairs(EXTRAS) do
+        local switch = CreateSwitch(extraCard, extra.label)
+        local y = -38 - math.floor((i - 1) / 2) * 28
+        if i % 2 == 1 then
+            switch:SetPoint("TOPLEFT", 16, y)
+            switch:SetPoint("TOPRIGHT", extraCard, "TOP", -8, y)
+        else
+            switch:SetPoint("TOPLEFT", extraCard, "TOP", 8, y)
+            switch:SetPoint("TOPRIGHT", -16, y)
+        end
+        switch.onChange = function(value)
+            db[extra.key] = value
+            UpdateIncomingFilter()
+        end
+        AttachTooltip(switch, extra.label, extra.tooltip)
+        extraSwitches[extra.key] = switch
+    end
 
     -- Footer ------------------------------------------------
     local minimapSwitch = CreateSwitch(panel, "Minimap button", "left-click turns the signature on or off")
@@ -1004,20 +1603,19 @@ local function CreateOptions()
 
     local function LoadSettings()
         panelRefresh()
-        prefixInput:SetText(Trim(db.prefix or DEFAULT_PREFIX))
-        prefixInput:SetCursorPosition(0)
+        LoadCommunities()
+        LoadSignature()
         nameInput:SetText("")
 
-        for _, channel in ipairs(CHANNELS) do
-            switches[channel.key]:SetChecked(db.channels[channel.key] == true)
+        for key, switch in pairs(extraSwitches) do
+            switch:SetChecked(db[key])
         end
 
-        UpdatePreview()
         LayoutChips()
     end
 
     -- Reset asks for a second click, so a stray click can't wipe the
-    -- exclusion list.
+    -- exclusion list or the channels' and characters' own signatures.
     local resetArmed = false
     local function DisarmReset()
         resetArmed = false
@@ -1037,11 +1635,16 @@ local function CreateOptions()
         end
 
         DisarmReset()
-        db.prefix = DEFAULTS.prefix
+        for key, value in pairs(DEFAULTS) do
+            db[key] = value
+        end
+        wipe(db.channelPrefixes)
+        wipe(db.characters)
         SetSigningEnabled(DEFAULTS.enabled)
-        db.excludedCharacter = DEFAULTS.excludedCharacter
+        UpdateIncomingFilter()
+        wipe(db.channels)
         for _, channel in ipairs(CHANNELS) do
-            db.channels[channel.key] = true
+            db.channels[channel.key] = channel.default ~= false
         end
         LoadSettings()
         ShowStatus("Defaults restored.", COLORS.success)
@@ -1106,6 +1709,7 @@ end
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 
 local initialized, hookRegistered = false, false
 
@@ -1125,5 +1729,10 @@ frame:SetScript("OnEvent", function(_, event, addonName)
         end
         hookRegistered = true
         RegisterChatHook()
+        HookCommunities()
+        UpdateIncomingFilter()
+
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        WatchPaused()
     end
 end)
